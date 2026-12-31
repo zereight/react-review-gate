@@ -1,0 +1,284 @@
+import ts from 'typescript';
+import { aliasOf, calleeName, isFunction, lineOf, nameOf, unwrap } from './project.mjs';
+
+export const RULES = {
+  'single-caller-prop': 'Only one call site passes this new prop. Could that caller pass children instead?',
+  'inner-style-prop': 'This new prop lets callers style an inner part. Would a variant, a size or children do?',
+  'outer-margin': 'This reusable component now sets its own outer margin. Should the parent set the spacing?',
+  'raw-color': 'This color is written by hand. Is there a design token for it?',
+  'look-only-disabled': 'This looks disabled in some state, but has no disabled prop. Does the handler still run?',
+  'unreadable-file': 'This file has a syntax error, so it was not checked. Review it by hand.',
+};
+
+const ROOT_STYLE = /^(?:style|className|containerStyle|containerClassName|contentContainerStyle)$/;
+const INNER_STYLE = /(?:Style|Styles|ClassName|Classes)$/;
+const NOT_A_SLOT = /^(?:children|key|ref|.*Ref|id|testID|asChild|as|disabled|loading|variant|size|on[A-Z].*|aria-.*|accessib.*|data-.*)$/;
+const MARGIN = /^margin(?:Top|Bottom|Left|Right|Horizontal|Vertical|Start|End|Block|Inline|BlockStart|BlockEnd|InlineStart|InlineEnd)?$/;
+const MARGIN_CLASS = /^-?m[trblxyse]?-(?!0$|auto$)\S+$/;
+const COLOR_PROP = /(?:^c|C)olor$|^(?:fill|stroke|background)$/;
+const COLOR = /^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|(?:rgb|hsl|hwb|lab|lch|oklab|oklch)a?\(.+\)|black|white|red|green|blue|gray|grey|orange|yellow|purple|pink|brown|cyan|magenta)$/i;
+const COLOR_CLASS = /\[(#[\da-f]{3,8}|(?:rgb|hsl|oklch)a?\([^\]]+\))\]/i;
+const TOKEN_FILE = /(?:^|[/._-])(?:theme|themes|tokens?|colou?rs?|palette)(?:[/._-]|$)/i;
+const PRESSABLE = /(?:^button|Button|Pressable|Touchable\w*)$/;
+const PRESS_HANDLER = /^on(?:Press|LongPress|Click)$/;
+const BLOCKED = /^(?:disabled|isDisabled|aria-disabled|accessibilityState|pointerEvents|inert)$/;
+const DISABLED_NAME = /disabled|loading/i;
+const DISABLED_CLASS = /(?:^|\s)(?:opacity-(?:\d|[1-9]\d)|cursor-not-allowed)(?:\s|$)/;
+const INTERACTION = new Set(['pressed', 'isPressed', 'hovered', 'isHovered', 'focused', 'isFocused']);
+
+const squash = (text) => text.replace(/\s+/g, ' ').trim();
+
+function identifiers(node) {
+  const names = [];
+  const visit = (n) => {
+    if (ts.isIdentifier(n)) names.push(n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
+
+/** Local `const` initializers by name. A name declared twice is left out rather than guessed. */
+function constants(mod) {
+  if (mod.constants) return mod.constants;
+  const map = new Map();
+  const visit = (n) => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer)
+      map.set(n.name.text, map.has(n.name.text) ? null : unwrap(n.initializer));
+    ts.forEachChild(n, visit);
+  };
+  visit(mod.source);
+  return (mod.constants = map);
+}
+
+const returned = (fn) => {
+  if (!ts.isBlock(fn.body)) return [fn.body];
+  const out = [];
+  const visit = (n) => {
+    if (isFunction(n) || ts.isClassLike(n) || ts.isMethodDeclaration(n)) return;
+    if (ts.isReturnStatement(n) && n.expression) out.push(n.expression);
+    ts.forEachChild(n, visit);
+  };
+  ts.forEachChild(fn.body, visit);
+  return out;
+};
+
+/** The values an expression can take, each with the conditions that lead to it. */
+function outcomes(mod, expr, when = [], depth = 0) {
+  const node = unwrap(expr);
+  if (!node || depth > 12) return [];
+  const go = (n, extra) => outcomes(mod, n, extra ? [...when, extra] : when, depth + 1);
+  if (ts.isJsxExpression(node)) return go(node.expression);
+  if (ts.isConditionalExpression(node)) return [...go(node.whenTrue, node.condition), ...go(node.whenFalse, node.condition)];
+  if (ts.isBinaryExpression(node)) {
+    const op = node.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return go(node.right, node.left);
+    if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken || op === ts.SyntaxKind.PlusToken) return [...go(node.left), ...go(node.right)];
+  }
+  if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap((e) => go(e));
+  if (ts.isTemplateExpression(node))
+    return [{ node, when, text: [node.head, ...node.templateSpans.map((s) => s.literal)].map((p) => p.text).join(' ') }, ...node.templateSpans.flatMap((s) => go(s.expression))];
+  if (isFunction(node)) return returned(node).flatMap((r) => go(r));
+  if (ts.isCallExpression(node) && !/^use[A-Z]/.test(calleeName(node)))
+    return node.arguments.flatMap((a) => {
+      const arg = unwrap(a);
+      // clsx({ 'opacity-50': !valid })
+      if (ts.isObjectLiteralExpression(arg) && arg.properties.some((p) => ts.isPropertyAssignment(p) && ts.isStringLiteralLike(p.name)))
+        return arg.properties.filter(ts.isPropertyAssignment).map((p) => ({ node: p.name, when: [...when, p.initializer], text: nameOf(p.name) ?? '' }));
+      return go(a);
+    });
+  if (ts.isIdentifier(node)) {
+    const value = constants(mod).get(node.text);
+    return value ? go(value) : [];
+  }
+  if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
+    let sheet = constants(mod).get(node.expression.text);
+    if (sheet && ts.isCallExpression(sheet)) sheet = unwrap(sheet.arguments[0]);
+    const entry = sheet && ts.isObjectLiteralExpression(sheet) && sheet.properties.find((p) => ts.isPropertyAssignment(p) && nameOf(p.name) === node.name.text);
+    return entry ? go(entry.initializer) : [];
+  }
+  if (ts.isStringLiteralLike(node)) return [{ node, when, text: node.text }];
+  return [{ node, when }];
+}
+
+/** Flat list of { prop, value, when, node } for style objects, spreads included. */
+function styleProps(mod, expr) {
+  return outcomes(mod, expr).flatMap(({ node, when }) => {
+    if (!ts.isObjectLiteralExpression(node)) return [];
+    return node.properties.flatMap((p) => {
+      if (ts.isSpreadAssignment(p)) return styleProps(mod, p.expression).map((s) => ({ ...s, when: [...when, ...s.when] }));
+      if (!ts.isPropertyAssignment(p) || !nameOf(p.name)) return [];
+      return outcomes(mod, p.initializer, when).map((v) => ({ prop: nameOf(p.name), value: v.node, when: v.when, node: p }));
+    });
+  });
+}
+
+const attributes = (tag) => {
+  const map = new Map();
+  for (const a of tag.attributes.properties) if (ts.isJsxAttribute(a)) map.set(a.name.getText(), a.initializer);
+  return map;
+};
+
+function componentFunction(value) {
+  value = unwrap(value);
+  if (isFunction(value)) return value;
+  if (value && ts.isCallExpression(value)) for (const a of value.arguments) {
+    const fn = componentFunction(a);
+    if (fn) return fn;
+  }
+  return null;
+}
+
+function rootTags(expr) {
+  const node = unwrap(expr);
+  if (!node) return [];
+  if (ts.isJsxElement(node)) return [node.openingElement];
+  if (ts.isJsxSelfClosingElement(node)) return [node];
+  if (ts.isJsxFragment(node)) return node.children.flatMap(rootTags);
+  if (ts.isJsxExpression(node)) return rootTags(node.expression);
+  if (ts.isConditionalExpression(node)) return [...rootTags(node.whenTrue), ...rootTags(node.whenFalse)];
+  if (ts.isBinaryExpression(node)) return rootTags(node.right);
+  return [];
+}
+
+/** Exported components of a file: { name, fn, exported }. */
+export function components(mod) {
+  const exported = new Set();
+  for (const { local } of mod.exports.values())
+    // `export default memo(Card)` exports Card.
+    for (let name = local; name && !exported.has(name); name = aliasOf(mod.values.get(name))) exported.add(name);
+  const out = [];
+  for (const [name, value] of mod.values) {
+    if (!/^[A-Z]/.test(name) && name !== 'default') continue;
+    const fn = componentFunction(value);
+    if (fn) out.push({ name, fn, exported: exported.has(name), value });
+  }
+  return out;
+}
+
+/** Declared props as name -> { node, optional, mod }. `load` opens the file an imported type lives in. */
+function propsOf(mod, { name, fn, value }, load) {
+  const props = new Map();
+  const add = (node, home, optional) => {
+    const key = nameOf(node.name);
+    if (key && !props.has(key)) props.set(key, { node, optional, mod: home });
+  };
+  const readType = (type, home, depth = 0) => {
+    if (!type || depth > 8) return;
+    if (ts.isParenthesizedTypeNode(type)) return readType(type.type, home, depth);
+    if (ts.isIntersectionTypeNode(type) || ts.isUnionTypeNode(type)) return type.types.forEach((t) => readType(t, home, depth + 1));
+    if (ts.isTypeLiteralNode(type) || ts.isInterfaceDeclaration(type)) {
+      for (const m of type.members) if (ts.isPropertySignature(m) || ts.isMethodSignature(m)) add(m, home, Boolean(m.questionToken));
+      for (const h of type.heritageClauses ?? []) for (const t of h.types) readName(t.expression, t.typeArguments, home, depth + 1);
+      return;
+    }
+    if (ts.isTypeReferenceNode(type)) readName(type.typeName, type.typeArguments, home, depth + 1);
+  };
+  const readName = (id, args, home, depth) => {
+    if (!ts.isIdentifier(id)) return;
+    if (/^(?:Readonly|Partial|PropsWithChildren|PropsWithRef|Required)$/.test(id.text)) return readType(args?.[0], home, depth);
+    const local = home.types.get(id.text);
+    if (local) return readType(ts.isTypeAliasDeclaration(local) ? local.type : local, home, depth);
+    const from = home.imports.get(id.text);
+    const other = from && load(home.file, from);
+    if (other) readType(ts.isTypeAliasDeclaration(other.type) ? other.type.type : other.type, other.mod, depth);
+  };
+
+  const param = fn.parameters[0];
+  readType(param?.type, mod);
+  const annotation = mod.declared.get(name)?.type;
+  if (!props.size && annotation && ts.isTypeReferenceNode(annotation)) annotation.typeArguments?.forEach((t) => readType(t, mod));
+  if (!props.size && value && ts.isCallExpression(value)) value.typeArguments?.forEach((t) => readType(t, mod));
+  if (!props.size && param && ts.isObjectBindingPattern(param.name))
+    for (const el of param.name.elements) if (!el.dotDotDotToken) add({ name: el.propertyName ?? el.name, getStart: () => el.getStart() }, mod, true);
+  return props;
+}
+
+function looksDisabled(mod, tag) {
+  if (!PRESSABLE.test(tag.tagName.getText(mod.source))) return null;
+  if (tag.attributes.properties.some(ts.isJsxSpreadAttribute)) return null;
+  const attrs = attributes(tag);
+  if ([...attrs.keys()].some((k) => BLOCKED.test(k))) return null;
+  const handler = [...attrs].find(([k]) => PRESS_HANDLER.test(k));
+  if (!handler) return null;
+  const run = handler[1] && ts.isJsxExpression(handler[1]) ? unwrap(handler[1].expression) : null;
+  // onPress={valid ? send : undefined} already blocks the press.
+  if (!run || ts.isConditionalExpression(run) || (ts.isBinaryExpression(run) && run.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)) return null;
+
+  const states = [];
+  for (const key of ['style', 'className']) {
+    if (!attrs.get(key)) continue;
+    for (const s of styleProps(mod, attrs.get(key))) {
+      const faded = s.prop === 'opacity' && ts.isNumericLiteral(s.value) && Number(s.value.text) < 1;
+      states.push({ when: s.when, faded });
+    }
+    for (const o of outcomes(mod, attrs.get(key))) if (o.text) states.push({ when: o.when, faded: DISABLED_CLASS.test(o.text) });
+  }
+  for (const { when, faded } of states) {
+    const cond = when.at(-1);
+    if (!cond || identifiers(cond).some((n) => INTERACTION.has(n))) continue; // press feedback
+    const text = squash(cond.getText(mod.source));
+    if (faded || DISABLED_NAME.test(text)) return { cond: text, handler: handler[0] };
+  }
+  return null;
+}
+
+/**
+ * Everything in one version of a file that a rule may ask about. The caller subtracts the
+ * "before" version by `key`, so only what the change introduced is left.
+ */
+export function inspect(mod, load) {
+  if (mod.broken) return [{ rule: 'unreadable-file', key: 'unreadable', name: '', line: 1, text: ts.flattenDiagnosticMessageText(mod.broken.messageText, ' ') }];
+  const out = [];
+  const push = (rule, name, node, extra = {}, home = mod) =>
+    out.push({ rule, name, line: lineOf(home, node), ...(home === mod ? {} : { at: home.file }), ...extra });
+
+  const owners = components(mod);
+  for (const c of owners.filter((o) => o.exported)) {
+    for (const [prop, info] of propsOf(mod, c, load)) {
+      const label = `${c.name}.${prop}`;
+      if (INNER_STYLE.test(prop) && !ROOT_STYLE.test(prop)) push('inner-style-prop', label, info.node, { key: `style ${label}`, text: prop }, info.mod);
+      else if (info.optional && !ROOT_STYLE.test(prop) && !NOT_A_SLOT.test(prop))
+        push('single-caller-prop', label, info.node, { key: `prop ${label}`, text: prop, component: c.name, prop }, info.mod);
+    }
+    for (const tag of returned(c.fn).flatMap(rootTags)) {
+      const attrs = attributes(tag);
+      for (const s of attrs.get('style') ? styleProps(mod, attrs.get('style')) : [])
+        if (MARGIN.test(s.prop) && s.value.getText() !== '0' && !/^['"]auto/.test(s.value.getText()))
+          push('outer-margin', `${c.name}.${s.prop}`, s.node, { key: `margin ${c.name} ${s.prop}`, text: squash(s.node.getText()), component: c.name });
+      for (const o of attrs.get('className') ? outcomes(mod, attrs.get('className')) : [])
+        for (const cls of (o.text ?? '').split(/\s+/))
+          if (MARGIN_CLASS.test(cls.split(':').at(-1))) push('outer-margin', `${c.name}.${cls}`, o.node, { key: `margin ${c.name} ${cls.split(':').at(-1).split('-')[0]}`, text: cls, component: c.name });
+    }
+  }
+
+  if (!TOKEN_FILE.test(mod.file)) {
+    const color = (prop, value, node) => {
+      for (const o of outcomes(mod, value)) if (o.text && COLOR.test(o.text.trim())) push('raw-color', prop, node, { key: `color ${prop} ${o.text}`, text: `${prop}: ${o.text}` });
+    };
+    const visit = (node, inStyle) => {
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.expression.getText() === 'StyleSheet') inStyle = true;
+      if (ts.isJsxAttribute(node)) {
+        const name = node.name.getText();
+        if (COLOR_PROP.test(name) && node.initializer) color(name, node.initializer, node);
+        if (name === 'className' && node.initializer) {
+          const hit = COLOR_CLASS.exec(node.initializer.getText());
+          if (hit) push('raw-color', 'className', node, { key: `color className ${hit[1]}`, text: `className: ${hit[1]}` });
+        }
+        if (/style$/i.test(name)) inStyle = true;
+      }
+      if (inStyle && ts.isPropertyAssignment(node) && COLOR_PROP.test(nameOf(node.name) ?? '')) color(nameOf(node.name), node.initializer, node);
+      ts.forEachChild(node, (child) => visit(child, inStyle));
+    };
+    visit(mod.source, false);
+  }
+
+  for (const tag of mod.tags) {
+    const hit = looksDisabled(mod, tag);
+    if (!hit) continue;
+    const name = tag.tagName.getText(mod.source);
+    const owner = owners.find((o) => o.fn.pos <= tag.pos && tag.end <= o.fn.end)?.name ?? 'file';
+    push('look-only-disabled', `${owner}.${name}`, tag, { key: `disabled ${owner} ${name} ${hit.cond}`, text: `<${name}> fades on \`${hit.cond}\`, no \`disabled\` prop next to ${hit.handler}` });
+  }
+  return out;
+}
