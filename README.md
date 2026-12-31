@@ -51,15 +51,16 @@ Between steps 2 and 3, you or your coding agent fill in `verdict` and `reason`:
 | `overridden-style` | `<Button style={{ paddingHorizontal: 4 }}>`, when `Button` sets its own padding |
 | `raw-color` | A new `#D92D20` outside your theme files |
 | `look-only-disabled` | A button that fades when the form is invalid, but has no `disabled` |
+| `changed-effect` | A `useEffect` that is new, or whose body, cleanup or dependencies changed |
 | `unreadable-file` | A changed file with a syntax error |
 
-How to decide:
+How to decide on the first seven:
 
 ![Decision tree. For seven rules, one question about the code leads to issue with a fix, or to ok with a reason.](docs/decision-tree.png)
 
-## Hooks, effects and performance
+## Linters
 
-Good linters already cover these. Add a flag, and their new messages become questions too:
+`changed-effect` asks about every effect you touch, but does not look for the bug itself. Linters find many hook and performance bugs. Add a flag, and their new messages become questions too:
 
 ```sh
 npx react-review-gate --base main --eslint         # your ESLint config

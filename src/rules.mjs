@@ -40,6 +40,11 @@ export const RULES = {
     issue: 'the handler does its normal work in that state. This is a behavior bug, not a style note',
     ok: 'the handler returns early, the press explains why it is unavailable, or the fade means something else, such as hidden until hover',
   },
+  'changed-effect': {
+    question: 'This effect is new or changed. What outside system does it keep in sync, and what happens when it reruns or unmounts?',
+    issue: 'it only computes state, does work that belongs to an event, leaves something running, lets a late answer win, reruns for a value created on every render, reads an old value, or only tells the parent. Name which, and the fix',
+    ok: 'you can name the outside system, what the cleanup undoes or why nothing needs undoing, and why a rerun is safe',
+  },
   'unchecked-by-linter': {
     question: 'The linter did not finish here. Run it again, or review these files by hand.',
     issue: 'the review by hand found a problem',
@@ -80,6 +85,7 @@ const PRESS_HANDLER = /^on(?:Press|LongPress|Click)$/;
 const BLOCKED = /^(?:disabled|isDisabled|aria-disabled|accessibilityState|pointerEvents|inert)$/;
 const DISABLED_NAME = /disabled|loading/i;
 const DISABLED_CLASS = /(?:^|\s)(?:opacity-(?:\d|[1-9]\d)|cursor-not-allowed)(?:\s|$)/;
+const EFFECT = /^use(?:[A-Z]\w*)?Effect$/; // useEffectEvent is not an effect
 const INTERACTION = new Set(['pressed', 'isPressed', 'hovered', 'isHovered', 'focused', 'isFocused']);
 
 const SIDES = { '': 'TBLR', Vertical: 'TB', Block: 'TB', Horizontal: 'LR', Inline: 'LR', Top: 'T', BlockStart: 'T', Bottom: 'B', BlockEnd: 'B', Left: 'L', Start: 'L', InlineStart: 'L', Right: 'R', End: 'R', InlineEnd: 'R' };
@@ -404,6 +410,49 @@ export function inspectSheet(file, { decls, broken }) {
   return TOKEN_FILE.test(file) ? [] : decls.flatMap((d) => colorsIn(d.prop, d.value).map((c) => rawColor(d, c)));
 }
 
+/** The code without comments, layout, semicolons, trailing commas or quote style. */
+function tokens(node, source) {
+  const out = [];
+  const visit = (n) => {
+    if (n.kind >= ts.SyntaxKind.FirstJSDocNode && n.kind <= ts.SyntaxKind.LastJSDocNode) return;
+    const children = n.getChildren(source);
+    if (children.length) return children.forEach(visit);
+    const text = ts.isStringLiteral(n) ? JSON.stringify(n.text) : n.getText(source);
+    if (/^[)\]}]$/.test(text) && out.at(-1) === ',') out.pop();
+    if (text && text !== ';') out.push(text);
+  };
+  visit(node);
+  return out.join(' ');
+}
+
+/** The component or hook a node is in. */
+function ownerOf(node) {
+  for (let n = node.parent; n; n = n.parent) {
+    const name = (ts.isFunctionDeclaration(n) || ts.isVariableDeclaration(n)) && n.name && ts.isIdentifier(n.name) ? n.name.text : '';
+    if (/^(?:use)?[A-Z]/.test(name)) return name;
+  }
+  return 'file';
+}
+
+function effects(mod) {
+  const out = [];
+  const visit = (node) => {
+    if (ts.isCallExpression(node) && node.arguments.length && EFFECT.test(calleeName(node) ?? '')) {
+      // useFocusEffect(useCallback(fn, deps)), or a callback declared above and passed by name.
+      const first = unwrap(node.arguments[0]);
+      const passed = ts.isIdentifier(first) ? constants(mod).get(first.text) : null;
+      const inner = passed ?? first;
+      const list = [node, ...(ts.isCallExpression(inner) ? [inner] : [])].flatMap((c) => c.arguments.slice(1)).find((a) => ts.isArrayLiteralExpression(unwrap(a)));
+      const code = [node, ...(passed ? [passed] : [])].map((n) => tokens(n, mod.source)).join(' ');
+      const deps = list ? `deps ${squash(tokens(list, mod.source)).replace(/ ?([[\].,?]) ?/g, '$1').replace(/,/g, ', ')}` : node.arguments.length > 1 ? `deps ${squash(node.arguments[1].getText(mod.source))}` : 'no dependency list';
+      out.push({ node, code, text: `${calleeName(node)}, ${deps}` });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(mod.source);
+  return out;
+}
+
 /**
  * Everything in one version of a file that a rule may ask about. The caller subtracts the
  * "before" version by `key`, so only what the change introduced is left.
@@ -512,5 +561,6 @@ export function inspect(mod, load) {
     const owner = owners.find((o) => o.fn.pos <= tag.pos && tag.end <= o.fn.end)?.name ?? 'file';
     push('look-only-disabled', `${owner}.${name}`, tag, { key: `disabled ${owner} ${name} ${hit.cond}`, text: `<${name}> fades on \`${hit.cond}\`, no \`disabled\` prop next to ${hit.handler}` });
   }
+  for (const { node, code, text } of effects(mod)) push('changed-effect', ownerOf(node), node, { key: `effect ${code}`, text, proof: code });
   return out;
 }

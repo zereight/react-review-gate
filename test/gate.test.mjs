@@ -189,7 +189,7 @@ const HOOKS = "import hooks from 'eslint-plugin-react-hooks';\nexport default [{
 const effect = (name, note = '') => `export const ${name} = ({ id }) => {\n  useEffect(() => { go(id); ${note}\n  }, []);\n  return null;\n};\n`;
 test('--eslint asks about new React messages and new disable comments, with the project config', async () => {
   const b = { 'eslint.config.mjs': HOOKS, 'a.jsx': effect('A') };
-  const rules = async (text) => (await linted(b, { 'a.jsx': text })).candidates.map((c) => `${c.rule}:${c.line} ${/silenced/.test(c.text)}`);
+  const rules = async (text) => (await linted(b, { 'a.jsx': text })).candidates.filter((c) => c.rule !== 'changed-effect').map((c) => `${c.rule}:${c.line} ${/silenced/.test(c.text)}`);
   assert.deepEqual(await rules(`\n\n${effect('A')}`), [], 'an old message that moved');
   assert.deepEqual(await rules(effect('A') + effect('B')), ['react-hooks/exhaustive-deps:8 false']);
   assert.deepEqual(await rules(effect('A') + effect('B', '// eslint-disable-next-line react-hooks/exhaustive-deps')), ['react-hooks/exhaustive-deps:8 true']);
@@ -215,7 +215,7 @@ test('react-doctor: package paths, skipped files and a missing comparison', asyn
     // Stands in for the real CLI, with the report shape of react-doctor 0.9.23.
     const bin = `const r = ${JSON.stringify(report)}; for (const p of r.projects ?? []) p.directory = require('node:path').resolve(p.directory); console.log(JSON.stringify(r));`;
     const dir = repo({ '.gitignore': 'node_modules\n', 'package.json': '{}', 'node_modules/react-doctor/package.json': '{"exports":{".":"./b.js"},"bin":{"react-doctor":"b.js"}}', 'node_modules/react-doctor/b.js': bin }, { 'pkg/a.jsx': effect('A') });
-    return review({ cwd: dir, base: 'main', reactDoctor: true }).then((r) => r.candidates.map((c) => `${c.rule} ${c.file}:${c.line}`));
+    return review({ cwd: dir, base: 'main', reactDoctor: true }).then((r) => r.candidates.filter((c) => c.rule !== 'changed-effect').map((c) => `${c.rule} ${c.file}:${c.line}`));
   };
   const d = (filePath) => ({ filePath, plugin: 'react-doctor', rule: 'no-fetch-in-effect', message: 'm', line: 2 });
   const project = (extra) => ({ directory: 'pkg', complete: true, skippedChecks: [], diagnostics: [], ...extra });
@@ -295,4 +295,34 @@ test('a caller that overrides a look the shared component sets, in StyleSheet to
   }
   const styled = "import styled from 'styled-components';\nexport const Button = styled.button`\n  padding: 8px;\n`;\n";
   assert.deepEqual(found({ ...b, 'button.tsx': styled }, { 'a.tsx': page('paddingLeft: 4') }), hit);
+});
+test('an effect whose code changed, wherever in it', () => {
+  const page = (body, deps = '[id]', hook = 'useEffect') => ({ 'a.tsx': `export const A = ({ id, ok }) => {\n  ${hook}(() => {\n${body}\n  }${deps && `, ${deps}`});\n  return <B />;\n};\n` });
+  const sub = "    const s = on('x', id);\n    return () => s.remove();";
+  const hit = ['changed-effect A'];
+  assert.deepEqual(found({}, page(sub)), hit, 'new');
+  assert.deepEqual(found(page(sub), page(sub, '[id, ok]')), hit, 'dependencies');
+  assert.deepEqual(found(page(sub), page("    const s = on('x', id);")), hit, 'cleanup removed');
+  assert.deepEqual(found(page(sub), page(sub.replace('id', 'ok'))), hit, 'body');
+  assert.deepEqual(found(page(sub), page(sub, '')), hit, 'no list');
+  assert.deepEqual(found({}, page(sub, '[]', 'React.useLayoutEffect')), hit);
+  assert.equal(scan({ cwd: repo({}, page(sub, 'list')), base: 'main' }).candidates[0].text, 'useEffect, deps list');
+  assert.deepEqual(found({}, page(sub, '[]', 'useAppFocusEffect')), hit, 'a wrapper');
+  // Not a change to an effect.
+  const same = page('    /** Why. */\n    const s = on(\n      "x", // the topic\n      id,\n    )\n    return () => s.remove()', '[\n    id,\n  ]')['a.tsx'];
+  assert.deepEqual(found(page(sub), { 'a.tsx': `\n\n${same.replaceAll('A =', 'Renamed =')}` }), [], 'layout, comments, name');
+  assert.deepEqual(found(page(sub), { 'a.tsx': 'export const A = () => <B />;\n' }), [], 'removed');
+  assert.deepEqual(found(page(sub), { 'a.tsx': page(sub)['a.tsx'].replace('<B />', '<B x />') }), [], 'code around it');
+  assert.deepEqual(found({}, page('go();', '', 'useEffectEvent')), []);
+  // The body is inside useCallback, or declared above.
+  const focus = (n) => ({ 'use-a.ts': `export function useA(id) {\n  useFocusEffect(useCallback(() => go(${n}), [id]));\n}\n` });
+  assert.deepEqual(found(focus(1), focus(2)), ['changed-effect useA']);
+  const named = (n) => ({ 'use-a.ts': `export function useA(id) {\n  const load = useCallback(() => go(${n}), [id]);\n  useFocusEffect(load);\n}\n` });
+  assert.deepEqual(found(named(1), named(2)), ['changed-effect useA']);
+  // An answer holds until that effect changes again.
+  const ids = (files) => scan({ cwd: repo({}, files), base: 'main' }).candidates.map((c) => c.id);
+  assert.deepEqual(ids(page(sub)), ids({ 'a.tsx': `// moved\n${page(sub)['a.tsx']}` }));
+  assert.notDeepEqual(ids(page(sub)), ids(page('    on(id);')));
+  const [c] = scan({ cwd: repo({}, page(sub, '[user?.id, ok]')), base: 'main' }).candidates;
+  assert.equal(c.text, 'useEffect, deps [user?.id, ok]');
 });

@@ -14,6 +14,7 @@ What each part reads, and where it stops. Start with the [README](../README.md).
 - `overridden-style`: margin, width and flex, which only place the component.
 - `raw-color`: files whose path has a word like `theme`, `tokens`, `colors` or `palette`, and token definitions such as `--brand: #123` and `$brand: #123`.
 - `look-only-disabled`: buttons with a `disabled` prop or similar.
+- `changed-effect`: effects that were only moved, reformatted, re-commented or removed. An effect is a call to `useEffect`, `useLayoutEffect`, `useFocusEffect` or any other hook named `use...Effect`. `useEffectEvent` is not one.
 
 ## Where it reads styles
 
@@ -24,7 +25,7 @@ When only a stylesheet changes, the components that import it are checked too.
 
 ## When an answer stops counting
 
-An answer survives moved lines and unrelated edits. It stops counting when what it was asked about changes: the prop or its one caller, the value, the condition or the linter's message. Other edits to the same component do not reset it. Running `init` again keeps the answers that still apply.
+An answer survives moved lines and unrelated edits. It stops counting when what it was asked about changes: the prop or its one caller, the value, the condition, the code of the effect or the linter's message. Other edits to the same component do not reset it. Running `init` again keeps the answers that still apply.
 
 A reason needs at least 10 characters.
 
@@ -48,6 +49,7 @@ A reason needs at least 10 characters.
 - `overridden-style` compares `style` only. For Tailwind classes use `@shadcn/lint`. It cannot read style helpers imported from another file, such as `atoms.p_md`.
 - `raw-color` does not know whether you have a matching token.
 - `look-only-disabled` does not read the handler's body.
+- `changed-effect` reads the effect call and a `const` callback passed to it by name. A change inside another function the effect calls is not asked about.
 - Business logic, and whether state lives in the right place. The skill has questions for those.
 
 ## What it runs

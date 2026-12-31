@@ -56,15 +56,16 @@ npx react-review-gate verify answers.json --base main   # 3. 다 답할 때까�
 | `overridden-style` | `Button`이 정한 안쪽 여백을 `<Button style={{ paddingHorizontal: 4 }}>`로 덮어씀 |
 | `raw-color` | 테마 파일 밖에 `#D92D20`을 직접 적음 |
 | `look-only-disabled` | 흐려져서 비활성처럼 보이는데 `disabled`가 없는 버튼 |
+| `changed-effect` | 새로 넣었거나 본문, 정리 함수, 의존성이 바뀐 `useEffect` |
 | `unreadable-file` | 문법 오류가 있어 읽지 못한 파일 |
 
-판단하는 법은 이렇습니다.
+앞의 일곱 개를 판단하는 법은 이렇습니다.
 
 ![결정트리. 규칙 일곱 개마다 코드에 대한 질문 하나로 issue와 고치는 법, 또는 ok와 그 이유로 갈린다.](docs/decision-tree.ko.png)
 
-## 훅, 이펙트, 성능
+## 린터
 
-이 부분은 이미 좋은 린터가 있습니다. 옵션을 붙이면 린터가 새로 찾은 문제도 질문으로 가져옵니다.
+`changed-effect`는 손댄 이펙트마다 묻기만 하고, 버그를 직접 찾지는 않습니다. 훅과 성능 버그는 린터가 많이 찾아 줍니다. 옵션을 붙이면 린터가 새로 찾은 문제도 질문으로 가져옵니다.
 
 ```sh
 npx react-review-gate --base main --eslint         # 프로젝트의 ESLint 설정을 사용

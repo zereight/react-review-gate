@@ -1,6 +1,6 @@
 {
   "name": "react-review-gate",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Lists what a React change needs an answer for, and fails until every item has one",
   "license": "MIT",
   "type": "module",
