@@ -4,6 +4,10 @@ Lists what a React or React Native change needs an answer for, and fails until e
 
 A linter reads one file at a time, so it cannot tell that a new prop on your shared `Card` is passed by one screen out of twelve. react-review-gate follows imports to find the real call sites, and it only looks at what your branch adds.
 
+```sh
+npm i -D github:zereight/react-review-gate   # not on npm yet
+```
+
 ```console
 $ npx react-review-gate --base main
 src/Card.tsx:2  single-caller-prop
@@ -100,6 +104,7 @@ Commit the answer file, and check it on pull requests:
 - uses: actions/setup-node@v4
   with:
     node-version: 22
+- run: npm ci
 - run: npx react-review-gate verify react-review-gate.json --base "origin/$GITHUB_BASE_REF"
 ```
 

@@ -1,6 +1,6 @@
 ---
 name: react-review-gate
-description: Review a React or React Native change with the react-review-gate CLI: component API, styles, hooks, effects, state, data fetching and logic. Use when reviewing or finishing a diff that touches .tsx or .jsx, or when asked whether a prop should be composition instead.
+description: Review a React or React Native change with the react-review-gate CLI. Covers component API, styles, hooks, effects, state, data fetching and logic. Use when reviewing or finishing a diff that touches .tsx or .jsx, or when asked whether a prop should be composition instead.
 ---
 
 `react-review-gate` finds places worth a question. You answer each one by reading the code. A candidate is not a finding until you have opened its callers.
@@ -8,7 +8,7 @@ description: Review a React or React Native change with the react-review-gate CL
 ## Steps
 
 1. Write the answer file outside the repository:
-   `npx react-review-gate init /tmp/react-review-gate.json --base <target branch>`
+   `npx github:zereight/react-review-gate init /tmp/react-review-gate.json --base <target branch>`
    Add `--eslint` if the project has an ESLint config with React rules or `@shadcn/lint`, and `--react-doctor` if `react-doctor` is installed. Done when it prints the number of candidates.
 2. For each entry, open the file at `at`. Open the call site too: `found` names it for `single-caller-prop`; for `inner-style-prop` and `outer-margin`, search for the component's callers. Then set `verdict` to `issue` or `ok` and write a `reason` that names what you saw (a file and line, a token, a caller). "Looks fine" is not a reason.
 3. Read the diff once for what the CLI cannot see:
@@ -21,7 +21,7 @@ description: Review a React or React Native change with the react-review-gate CL
    - Requests with no error or loading path, or whose late answer can overwrite a newer one.
    - Logic: say what the change is meant to do, then trace one normal case and one edge case (empty, error, repeated tap) through the code.
    - `disabled` or `loading` that assistive technology is never told about.
-4. Run `npx react-review-gate verify /tmp/react-review-gate.json --base <target branch>`. It only checks that every entry has a verdict and a reason, so exit 0 is necessary, not proof that the reasons are good.
+4. Run `npx github:zereight/react-review-gate verify /tmp/react-review-gate.json --base <target branch>`. It only checks that every entry has a verdict and a reason, so exit 0 is necessary, not proof that the reasons are good.
 5. Report only the `issue` entries and what step 3 found, each with file:line, the evidence and the fix. If there are none, say so.
 
 ## Judging
