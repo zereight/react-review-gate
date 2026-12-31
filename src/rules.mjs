@@ -5,14 +5,18 @@ import { aliasOf, calleeName, isFunction, lineOf, nameOf, unwrap } from './proje
 export const RULES = {
   'single-caller-prop': 'Only one call site passes this new prop. Could that caller pass children instead?',
   'inner-style-prop': 'This new prop lets callers style an inner part. Would a variant, a size or children do?',
+  'escape-hatch-prop': 'This new prop swaps out part of the component. Is it time to export the parts for callers to compose?',
   'outer-margin': 'This reusable component now sets its own outer margin. Should the parent set the spacing?',
   'raw-color': 'This color is written by hand. Is there a design token for it?',
   'look-only-disabled': 'This looks disabled in some state, but has no disabled prop. Does the handler still run?',
+  'unchecked-by-linter': 'The linter did not finish here. Run it again, or review these files by hand.',
   'unreadable-file': 'This file has a syntax error, so it was not checked. Review it by hand.',
 };
 
 const ROOT_STYLE = /^(?:style|className|containerStyle|containerClassName|contentContainerStyle)$/;
 const INNER_STYLE = /(?:Style|Styles|ClassName|Classes)$/;
+// renderItem and friends draw one entry of a list. That is not a way out of the design.
+const ESCAPE_HATCH = /^(?:custom[A-Z]|render(?!\w*(?:Item|Row|Cell|Option|SectionHeader|SectionFooter)$)[A-Z]|override[A-Z])/;
 const NOT_A_SLOT = /^(?:children|key|ref|.*Ref|id|testID|asChild|as|disabled|loading|variant|size|on[A-Z].*|aria-.*|accessib.*|data-.*)$/;
 const MARGIN = /^margin(?:Top|Bottom|Left|Right|Horizontal|Vertical|Start|End|Block|Inline|BlockStart|BlockEnd|InlineStart|InlineEnd)?$/;
 const MARGIN_CLASS = /^-?m[trblxyse]?-(?!0$|auto$)\S+$/;
@@ -312,6 +316,7 @@ export function inspect(mod, load) {
     for (const [prop, info] of propsOf(mod, c, load)) {
       const label = `${c.name}.${prop}`;
       if (INNER_STYLE.test(prop) && !ROOT_STYLE.test(prop)) push('inner-style-prop', label, info.node, { key: `style ${label}`, text: prop }, info.mod);
+      else if (info.optional && ESCAPE_HATCH.test(prop)) push('escape-hatch-prop', label, info.node, { key: `escape ${label}`, text: prop }, info.mod);
       else if (info.optional && !ROOT_STYLE.test(prop) && !NOT_A_SLOT.test(prop))
         push('single-caller-prop', label, info.node, { key: `prop ${label}`, text: prop, component: c.name, prop }, info.mod);
     }

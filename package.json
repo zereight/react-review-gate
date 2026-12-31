@@ -1,11 +1,11 @@
 {
-  "name": "propsmell",
+  "name": "react-review-gate",
   "version": "0.1.0",
-  "description": "Finds React component API smells a change adds, and fails until every one has been answered",
+  "description": "Lists what a React change needs an answer for, and fails until every item has one",
   "license": "MIT",
   "type": "module",
   "bin": {
-    "propsmell": "bin/propsmell.mjs"
+    "react-review-gate": "bin/react-review-gate.mjs"
   },
   "files": [
     "bin",
@@ -28,11 +28,15 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zereight/propsmell.git"
+    "url": "git+https://github.com/zereight/react-review-gate.git"
   },
   "dependencies": {
     "postcss": "^8.5.35",
     "postcss-scss": "^4.0.9",
     "typescript": "^5.9.0 || ^6.0.0"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1"
   }
 }

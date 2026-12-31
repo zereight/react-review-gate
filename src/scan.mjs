@@ -1,13 +1,36 @@
 import { createHash } from 'node:crypto';
 import { changedFiles, isSource, isTestOrStory, listFiles, openRepo, readAt, resolveBase } from './git.mjs';
+import fs from 'node:fs';
 import path from 'node:path';
 import { EXTENSIONS, Project, readModule } from './project.mjs';
+import { eslint, reactDoctor } from './linters.mjs';
 import { inspect, inspectSheet } from './rules.mjs';
 import { isSheet, isStyled, readSheet } from './styles.mjs';
 
 const MIN_CALL_SITES = 2; // fewer, and the component is not reused, so reuse rules do not apply
 
-export function scan({ cwd = process.cwd(), base } = {}) {
+/** The built-in rules only. */
+export const scan = (options) => finish(collect(options));
+
+/** The built-in rules plus the linters asked for. */
+export async function review(options = {}) {
+  const result = collect(options);
+  const { root, from, changed } = result;
+  const notes = [];
+  if (options.eslint) {
+    const files = changed.filter((c) => isSource(c.file)).map((c) => ({ file: c.file, before: c.before && readAt(root, from.sha, c.before), after: fs.readFileSync(path.join(root, c.file), 'utf8') }));
+    result.found.push(...(await eslint(root, files, notes)));
+  }
+  if (options.reactDoctor) {
+    const own = new Set(changed.map((c) => c.file));
+    const has = new Set(result.found.map((f) => `${f.file}:${f.line}:${f.rule.split('/').at(-1)}`));
+    // Both linters know exhaustive-deps and friends. One question is enough.
+    result.found.push(...reactDoctor(root, from.sha).filter((f) => f.always || own.has(f.file) && !has.has(`${f.file}:${f.line}:${f.rule.split('/').at(-1)}`)));
+  }
+  return { ...finish(result), notes };
+}
+
+function collect({ cwd = process.cwd(), base } = {}) {
   const root = openRepo(cwd);
   const from = resolveBase(root, base);
   const changed = changedFiles(root, from.sha).filter((c) => (isSource(c.file) || isSheet(c.file)) && !isTestOrStory(c.file));
@@ -58,7 +81,7 @@ export function scan({ cwd = process.cwd(), base } = {}) {
 
   let found = [];
   const look = (file, version, load) => (isSheet(file) ? inspectSheet(file, version) : inspect(version, load));
-  for (const file of [...changed.map((c) => c.file), ...styledBy(project, changed.map((c) => c.file))]) {
+  for (const file of [...changed.map((c) => c.file), ...importersOf(project, changed.map((c) => c.file))]) {
     const mod = after(file);
     if (!mod) continue;
     const was = before(file);
@@ -93,6 +116,10 @@ export function scan({ cwd = process.cwd(), base } = {}) {
     });
   }
 
+  return { root, from, changed, found };
+}
+
+function finish({ from, changed, found }) {
   const seen = new Map();
   const candidates = found
     .map(({ rule, name, line, at, file, text, detail = '', proof = '' }) => {
@@ -108,9 +135,9 @@ export function scan({ cwd = process.cwd(), base } = {}) {
   return { base: from.ref, baseSha: from.sha, filesChecked: changed.length, candidates };
 }
 
-/** Unchanged components that import a changed stylesheet or styled component. */
-function styledBy(project, changed) {
-  const styles = new Set(changed.filter((f) => isSheet(f) || [...(project.module(f)?.values.values() ?? [])].some(isStyled)));
+/** Unchanged components that import a changed stylesheet, styled component or props type. */
+function importersOf(project, changed) {
+  const styles = new Set(changed.filter((f) => isSheet(f) || project.module(f)?.types.size || [...(project.module(f)?.values.values() ?? [])].some(isStyled)));
   if (!styles.size) return [];
   const skip = new Set(changed);
   return project.files.filter((file) => {

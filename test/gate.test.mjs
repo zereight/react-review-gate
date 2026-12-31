@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { scan } from '../src/scan.mjs';
+import { review, scan } from '../src/scan.mjs';
 
-const BIN = fileURLToPath(new URL('../bin/propsmell.mjs', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/react-review-gate.mjs', import.meta.url));
 const made = [];
 after(() => made.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
 
@@ -18,7 +18,7 @@ const write = (dir, files) => {
   }
 };
 function repo(before, change) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'propsmell-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'react-review-gate-'));
   made.push(dir);
   const git = (...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...a], { cwd: dir });
   git('init', '-q', '-b', 'main');
@@ -159,6 +159,58 @@ test('a class or styled button that fades but still presses', () => {
   assert.deepEqual(found({}, x('<button onClick={go} className={ok ? s.on : s.btn} />')), []);
   assert.deepEqual(found({}, x('<button onClick={go} disabled={!ok} className={ok ? s.on : s.dim} />')), []);
   assert.deepEqual(found({}, { 'y.tsx': 'const SendButton = styled.button`opacity: ${(p) => (p.$off ? 0.4 : 1)};`;\nexport const Y = () => <SendButton $off={off} onClick={go} />;\n' }), ['look-only-disabled Y.SendButton']);
+});
+test('a prop added in a types file alone', () => {
+  const b = { 'types.ts': 'export interface P { title: string }\n', 'card.tsx': "import type { P } from './types';\nexport const Card = ({ title }: P) => <a>{title}</a>;\n", 'a.tsx': use(''), 'b.tsx': use('') };
+  assert.deepEqual(found(b, { 'types.ts': 'export interface P { title: string; badge?: string }\n', 'a.tsx': use('badge="1"') }), ['single-caller-prop Card.badge']);
+});
+const modules = fileURLToPath(new URL('../node_modules', import.meta.url));
+const linted = async (before, change, options = { eslint: true }) => {
+  const dir = repo({ '.gitignore': 'node_modules\n', 'package.json': '{}', ...before }, change);
+  fs.symlinkSync(modules, path.join(dir, 'node_modules'), 'junction');
+  return { dir, ...(await review({ cwd: dir, base: 'main', ...options })) };
+};
+const HOOKS = "import hooks from 'eslint-plugin-react-hooks';\nexport default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } }, plugins: { 'react-hooks': hooks }, rules: { 'react-hooks/exhaustive-deps': 'warn', 'no-undef': 'error' } }];\n";
+const effect = (name, note = '') => `export const ${name} = ({ id }) => {\n  useEffect(() => { go(id); ${note}\n  }, []);\n  return null;\n};\n`;
+test('--eslint asks about new React messages and new disable comments, with the project config', async () => {
+  const b = { 'eslint.config.mjs': HOOKS, 'a.jsx': effect('A') };
+  const rules = async (text) => (await linted(b, { 'a.jsx': text })).candidates.map((c) => `${c.rule}:${c.line} ${/silenced/.test(c.text)}`);
+  assert.deepEqual(await rules(`\n\n${effect('A')}`), [], 'an old message that moved');
+  assert.deepEqual(await rules(effect('A') + effect('B')), ['react-hooks/exhaustive-deps:8 false']);
+  assert.deepEqual(await rules(effect('A') + effect('B', '// eslint-disable-next-line react-hooks/exhaustive-deps')), ['react-hooks/exhaustive-deps:8 true']);
+});
+test('--eslint says when it cannot help instead of passing quietly', async () => {
+  // No JSX in the parser options, so ESLint cannot read the file, before or after.
+  const unread = await linted({ 'eslint.config.mjs': "export default [{ files: ['**/*.jsx'] }];\n", 'a.jsx': 'export const A = () => <a />;\n' }, { 'a.jsx': 'export const A = () => <b />;\n' });
+  assert.deepEqual(unread.candidates.map((c) => c.rule), ['unchecked-by-linter']);
+  const { notes } = await linted({ 'eslint.config.mjs': 'export default [{ files: ["**/*.jsx"], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } } }];\n' }, { 'a.jsx': effect('A') });
+  assert.match(notes[0], /no React rules/);
+  const dir = repo({}, { 'a.jsx': effect('A') });
+  await assert.rejects(review({ cwd: dir, base: 'main', eslint: true }), /needs ESLint installed/);
+  await assert.rejects(review({ cwd: dir, base: 'main', reactDoctor: true }), /needs react-doctor installed/);
+});
+test('verify keeps using the linters the answers were made with', async () => {
+  const { dir } = await linted({ 'eslint.config.mjs': HOOKS }, { 'a.jsx': effect('A') });
+  const cli = (...a) => spawnSync(process.execPath, [BIN, ...a, '--base', 'main'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(cli('init', 'a.json', '--eslint').status, 0);
+  assert.match(cli('verify', 'a.json').stderr, /react-hooks\/exhaustive-deps: verdict must be/);
+});
+test('react-doctor: package paths, skipped files and a missing comparison', async () => {
+  const go = (report) => {
+    // Stands in for the real CLI, with the report shape of react-doctor 0.9.23.
+    const bin = `const r = ${JSON.stringify(report)}; for (const p of r.projects ?? []) p.directory = require('node:path').resolve(p.directory); console.log(JSON.stringify(r));`;
+    const dir = repo({ '.gitignore': 'node_modules\n', 'package.json': '{}', 'node_modules/react-doctor/package.json': '{"exports":{".":"./b.js"},"bin":{"react-doctor":"b.js"}}', 'node_modules/react-doctor/b.js': bin }, { 'pkg/a.jsx': effect('A') });
+    return review({ cwd: dir, base: 'main', reactDoctor: true }).then((r) => r.candidates.map((c) => `${c.rule} ${c.file}:${c.line}`));
+  };
+  const d = (filePath) => ({ filePath, plugin: 'react-doctor', rule: 'no-fetch-in-effect', message: 'm', line: 2 });
+  const project = (extra) => ({ directory: 'pkg', complete: true, skippedChecks: [], diagnostics: [], ...extra });
+  assert.deepEqual(await go({ ok: true, diff: {}, projects: [project({ diagnostics: [d('a.jsx'), d('old.jsx')] })] }), ['react-doctor/no-fetch-in-effect pkg/a.jsx:2']);
+  assert.deepEqual(await go({ ok: true, diff: {}, projects: [project({ skippedCheckReasons: { 'lint:partial': 'a.jsx timed out' } })] }), ['unchecked-by-linter pkg/package.json:1']);
+  await assert.rejects(go({ ok: true, diff: null, projects: [project()] }), /could not compare/);
+  await assert.rejects(go({ ok: false, error: { message: 'boom' } }), /boom/);
+});
+test('a prop that swaps out a part, but not a list renderer', () => {
+  assert.deepEqual(found({ 'card.tsx': card() }, { 'card.tsx': card('renderFooter?: () => void; customHeader?: object; renderItem?: () => void; renderHiddenItem?: () => void; customer?: string') }), ['escape-hatch-prop Card.customHeader', 'escape-hatch-prop Card.renderFooter']);
 });
 test('a file with a syntax error has to be answered for, and tests are skipped', () => {
   assert.deepEqual(found({}, { 'x.tsx': 'export const X = () => <div', 'y.test.tsx': 'const a = <A color="#fff" />;' }), ['unreadable-file ']);
