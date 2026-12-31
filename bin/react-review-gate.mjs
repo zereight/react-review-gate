@@ -9,6 +9,7 @@ const HELP = `react-review-gate: list what a React change needs an answer for, a
   react-review-gate verify <file> [--base <ref>]          fail unless every one is answered
 
 A candidate is a question, not a verdict. Answer "issue" or "ok" with a reason.
+init writes next to each candidate when it is one or the other.
 Compares the working tree, uncommitted files included, with where it left <ref>
 (default: origin's default branch).
 
@@ -39,26 +40,24 @@ try {
 
 async function main(command, file, { base, json, eslint, 'react-doctor': reactDoctor }) {
   const { review, verify } = await import('../src/scan.mjs');
-  const { RULES } = await import('../src/rules.mjs');
   if (command === 'verify' && !fs.existsSync(file)) throw new Error(`${file} does not exist. Create it with: react-review-gate init ${file}`);
   const saved = command !== 'scan' && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { answers: {} };
   const uses = { eslint: Boolean(eslint || saved.linters?.includes('eslint')), reactDoctor: Boolean(reactDoctor || saved.linters?.includes('react-doctor')) };
   const result = await review({ base, ...uses });
   for (const note of result.notes) console.error(`react-review-gate: ${note}`);
-  const ask = (c) => RULES[c.rule] ?? 'A linter reports this as new. Is it a real problem here?';
   const { candidates } = result;
   const s = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
   if (command === 'scan') {
     if (json) return console.log(JSON.stringify(result, null, 2));
-    for (const c of candidates) console.log(`${c.file}:${c.line}  ${c.rule}\n  ${c.text}${c.detail ? ` (${c.detail})` : ''}\n  ${ask(c)}\n`);
+    for (const c of candidates) console.log(`${c.file}:${c.line}  ${c.rule}\n  ${c.text}${c.detail ? ` (${c.detail})` : ''}\n  ${c.question}\n`);
     return console.log(`${s(candidates.length, 'candidate')} in ${s(result.filesChecked, 'changed file')}, compared with ${result.base}`);
   }
 
   if (command === 'init') {
     const answers = {};
     for (const c of candidates)
-      answers[c.id] = { at: `${c.file}:${c.line}`, found: c.detail ? `${c.text} (${c.detail})` : c.text, question: ask(c), verdict: '', reason: '', ...pick(saved.answers?.[c.id]) };
+      answers[c.id] = { at: `${c.file}:${c.line}`, found: c.detail ? `${c.text} (${c.detail})` : c.text, question: c.question, 'issue when': c.issue, 'ok when': c.ok, verdict: '', reason: '', ...pick(saved.answers?.[c.id]) };
     fs.writeFileSync(file, `${JSON.stringify({ linters: [uses.eslint && 'eslint', uses.reactDoctor && 'react-doctor'].filter(Boolean), answers }, null, 2)}\n`);
     return console.log(`Wrote ${s(candidates.length, 'candidate')} to ${file}`);
   }

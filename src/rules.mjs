@@ -2,17 +2,67 @@ import ts from 'typescript';
 import { camel, colorsIn, isSheet, isStyled, readTemplate } from './styles.mjs';
 import { aliasOf, calleeName, isFunction, lineOf, nameOf, unwrap } from './project.mjs';
 
-export const RULES = {
-  'single-caller-prop': 'Only one call site passes this new prop. Could that caller pass children instead?',
-  'inner-style-prop': 'This new prop lets callers style an inner part. Would a variant, a size or children do?',
-  'escape-hatch-prop': 'This new prop swaps out part of the component. Is it time to export the parts for callers to compose?',
-  'outer-margin': 'This reusable component now sets its own outer margin. Should the parent set the spacing?',
-  'overridden-style': 'This caller changes a look the component sets for itself. Is there a variant for it, or should there be one?',
-  'raw-color': 'This color is written by hand. Is there a design token for it?',
-  'look-only-disabled': 'This looks disabled in some state, but has no disabled prop. Does the handler still run?',
-  'unchecked-by-linter': 'The linter did not finish here. Run it again, or review these files by hand.',
-  'unreadable-file': 'This file has a syntax error, so it was not checked. Review it by hand.',
+const TOKEN = {
+  issue: 'a token with that meaning exists. Name the token and its file',
+  ok: 'no token matches, or the color is not themed: a shadow, a scrim over a photo, a brand logo',
 };
+const RESTYLE = {
+  issue: 'an existing variant or size gives that look, or the override undoes the design. Name the variant; suggest a new one only if other callers need it',
+  ok: 'the component is unstyled by design, or the style only places it (margin, width, grid position)',
+};
+
+/** What to ask about each rule, and what decides the answer. Written into the answer file. */
+export const RULES = {
+  'single-caller-prop': {
+    question: 'Only one call site passes this new prop. Could that caller pass children instead?',
+    issue: 'the prop inserts or rearranges content for that one caller. Fix: children or an existing slot',
+    ok: 'it is data or behavior the component owns, or more callers are coming in this change',
+  },
+  'inner-style-prop': {
+    question: 'This new prop lets callers style an inner part. Would a variant, a size or children do?',
+    issue: "a caller's override depends on the component's internals. Fix: variant, size or children",
+    ok: 'the component is a thin wrapper and forwards the prop to a library',
+  },
+  'escape-hatch-prop': {
+    question: 'This new prop swaps out part of the component. Should the caller compose it instead?',
+    issue: 'it lets one screen replace a part the component is meant to control. Fix: children for one caller. Export the parts it is built from only when callers already need different arrangements',
+    ok: 'the replaced part is the reason the component exists, as in a list or a table',
+  },
+  'outer-margin': {
+    question: 'This reusable component now sets its own outer margin. Should the parent set the spacing?',
+    issue: 'callers need different spacing, or one cancels it. Fix: the parent sets gap or a wrapper',
+    ok: 'every caller wants the same offset, such as an optical adjustment',
+  },
+  'overridden-style': { question: 'This caller changes a look the component sets for itself. Is there a variant for it, or should there be one?', ...RESTYLE },
+  'raw-color': { question: 'This color is written by hand. Is there a design token for it?', ...TOKEN },
+  'look-only-disabled': {
+    question: 'This looks disabled in some state, but has no disabled prop. Does the press still do its normal work?',
+    issue: 'the handler does its normal work in that state. This is a behavior bug, not a style note',
+    ok: 'the handler returns early, the press explains why it is unavailable, or the fade means something else, such as hidden until hover',
+  },
+  'unchecked-by-linter': {
+    question: 'The linter did not finish here. Run it again, or review these files by hand.',
+    issue: 'the review by hand found a problem',
+    ok: 'a second run finished, or you reviewed the files by hand and found nothing',
+  },
+  'unreadable-file': {
+    question: 'This file has a syntax error, so it was not checked. Review it by hand.',
+    issue: 'the syntax error is real, or the review by hand found a problem',
+    ok: 'only this parser rejects the syntax, and you reviewed the file by hand',
+  },
+};
+
+const LINTER = {
+  question: 'A linter reports this as new. Is it a real problem here?',
+  issue: 'the bug it describes can happen here. Say how',
+  ok: 'you can name why it cannot happen. A disable comment is not a reason',
+};
+
+export function guide(rule) {
+  if (/^@?shadcn.*\/no-restyle$/.test(rule)) return { ...LINTER, ...RESTYLE };
+  if (/^@?shadcn.*\/no-raw-colors$/.test(rule)) return { ...LINTER, ...TOKEN };
+  return RULES[rule] ?? LINTER;
+}
 
 const ROOT_STYLE = /^(?:style|className|containerStyle|containerClassName|contentContainerStyle)$/;
 const INNER_STYLE = /(?:Style|Styles|ClassName|Classes)$/;

@@ -220,6 +220,7 @@ test('verify fails until every candidate has a verdict and a reason, and again o
   const cli = (...a) => spawnSync(process.execPath, [BIN, ...a, '--base', 'main'], { cwd: dir, encoding: 'utf8' });
   assert.equal(cli('verify', 'a.json').status, 2);
   assert.equal(cli('init', 'a.json').status, 0);
+  assert.match(fs.readFileSync(path.join(dir, 'a.json'), 'utf8'), /"issue when": "a token/);
   assert.equal(cli('verify', 'a.json').status, 1);
   const file = path.join(dir, 'a.json');
   const data = JSON.parse(fs.readFileSync(file));

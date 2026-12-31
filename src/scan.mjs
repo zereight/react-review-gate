@@ -5,7 +5,7 @@ import path from 'node:path';
 import ts from 'typescript';
 import { EXTENSIONS, Project, readModule } from './project.mjs';
 import { eslint, reactDoctor } from './linters.mjs';
-import { inspect, inspectSheet } from './rules.mjs';
+import { guide, inspect, inspectSheet } from './rules.mjs';
 import { isSheet, isStyled, readSheet } from './styles.mjs';
 
 const MIN_CALL_SITES = 2; // fewer, and the component is not reused, so reuse rules do not apply
@@ -138,7 +138,7 @@ function finish({ from, changed, found }) {
       const n = (seen.get(id) ?? 0) + 1;
       seen.set(id, n);
       if (n > 1) id += `#${n}`;
-      return { id, rule, file: at ?? file, line, name, text, detail };
+      return { id, rule, file: at ?? file, line, name, text, detail, ...guide(rule) };
     })
     .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.id.localeCompare(b.id));
   return { base: from.ref, baseSha: from.sha, filesChecked: changed.length, candidates };
