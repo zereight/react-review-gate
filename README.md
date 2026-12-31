@@ -46,6 +46,8 @@ npx react-review-gate --base main --react-doctor   # needs: npm i -D react-docto
 
 `init` records which linters were used, and `verify` runs them again.
 
+On a Tailwind project, add [`@shadcn/lint`](https://github.com/shadcn-ui/lint) to your ESLint 9.30+ config. `--eslint` then also asks about two of its rules: `no-restyle` (a caller changes a component's look with `className`) and `no-raw-colors` (`text-green-500`). Its other rules are left to your normal lint run.
+
 Business logic, and whether state lives in the right place, need a reader. The skill has questions for those.
 
 ## Where it reads styles
@@ -99,7 +101,7 @@ Commit the answer file, and check it on pull requests:
 - Booleans that exclude each other need judgment. The skill covers them; the CLI does not.
 - A class is matched to a stylesheet only when the component imports that file. Margins in a global stylesheet loaded elsewhere are not linked to a component; its colors are still checked.
 - Only a selector that is exactly the class (`.card`) counts as the component's own style, inside `@media` and SCSS nesting too. `.page .card` does not.
-- Less, Sass's indented syntax, and margins set by a mixin (`@include`, `${mixin}`) are not read. Neither are Tailwind's palette colors (`bg-red-500`).
+- Less, Sass's indented syntax, and margins set by a mixin (`@include`, `${mixin}`) are not read. Tailwind's palette colors (`bg-red-500`) need `@shadcn/lint`, see above.
 - `raw-color` does not know whether you have a matching token.
 
 Node 20 or later. It uses `typescript`, `postcss` and `postcss-scss` as parsers. The built-in rules do not run your code or use the network. `--eslint` and `--react-doctor` run those tools, and your ESLint config with them.

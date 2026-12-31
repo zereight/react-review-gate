@@ -237,3 +237,16 @@ test('verify fails until every candidate has a verdict and a reason, and again o
   assert.equal(cli('verify', 'a.json').status, 1);
   assert.equal(spawnSync(process.execPath, [BIN, '--base', 'nope'], { cwd: dir }).status, 2);
 });
+test('--eslint brings in what @shadcn/lint says about restyling and palette colors, without asking twice', async () => {
+  const config = "import { plugin as shadcn } from '@shadcn/lint';\nexport default [{ files: ['**/*.jsx'], languageOptions: { parserOptions: { ecmaFeatures: { jsx: true } } }, plugins: { shadcn }, rules: { 'shadcn/no-restyle': ['error', { allow: ['layout'] }], 'shadcn/no-raw-colors': 'error', 'shadcn/no-arbitrary-values': 'error' } }];\n";
+  const files = {
+    'eslint.config.mjs': config,
+    'components.json': '{ "tailwind": { "css": "app.css" }, "aliases": { "components": "./components", "ui": "./components/ui" } }',
+    'app.css': '@import "tailwindcss";\n@theme { --color-primary: #123; }\n',
+    'components/ui/button.jsx': 'export const Button = ({ className }) => <button className={className} />;\n',
+  };
+  const page = (cls, color = '') => `import { Button } from './components/ui/button';\nexport const A = () => (\n  <main>\n    <Button className="${cls}" />\n    <p className="${color}" />\n  </main>\n);\n`;
+  const { candidates } = await linted({ ...files, 'a.jsx': page('mt-4') }, { 'a.jsx': page('mt-4 p-[13px]', 'text-green-500 bg-[#123456]') });
+  // no-arbitrary-values is on too, but the project's own lint run handles it.
+  assert.deepEqual(candidates.map((c) => `${c.rule}:${c.line}`).sort(), ['raw-color:5', 'shadcn/no-raw-colors:5', 'shadcn/no-restyle:4']);
+});

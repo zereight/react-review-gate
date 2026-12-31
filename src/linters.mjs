@@ -6,6 +6,9 @@ import { pathToFileURL } from 'node:url';
 
 // Other rules are for the project's own lint run. These are about how React is used.
 const REACT_RULE = /^(?:@eslint-react|react|jsx-a11y|@tanstack\/(?:eslint-plugin-)?query)/;
+// The two @shadcn/lint rules that need judgment. Its others are plain style fixes.
+const DESIGN_RULE = /^(?:@?shadcn(?:\/lint)?)\/no-(?:restyle|raw-colors)$/;
+const asked = (rule) => REACT_RULE.test(rule) || DESIGN_RULE.test(rule);
 const FLAT = ['js', 'mjs', 'cjs', 'ts', 'mts', 'cts'].map((e) => `eslint.config.${e}`);
 
 const firstLine = (text) => text.trim().split('\n')[0];
@@ -27,7 +30,7 @@ function flatRoot(root, file) {
 
 /**
  * Lints both versions of each changed file with the project's own ESLint and config, and
- * returns the React messages only the new version has. A new disable comment counts too.
+ * returns the React and design system messages only the new version has. A new disable comment counts too.
  */
 export async function eslint(root, files, notes) {
   const out = [];
@@ -60,7 +63,7 @@ export async function eslint(root, files, notes) {
 
       const messages = async (text) => {
         const [result] = await engine.lintText(text, { filePath });
-        const pick = (list, extra) => (list ?? []).filter((m) => REACT_RULE.test(m.ruleId ?? '')).map((m) => finding(file, m.line, m.ruleId, m.message, extra));
+        const pick = (list, extra) => (list ?? []).filter((m) => asked(m.ruleId ?? '')).map((m) => finding(file, m.line, m.ruleId, m.message, extra));
         const fatal = (result?.messages ?? []).filter((m) => m.fatal).map((m) => ({ ...finding(file, m.line, 'unchecked-by-linter', `ESLint could not read this file: ${m.message}`), always: true }));
         return [...fatal, ...pick(result?.messages), ...pick(result?.suppressedMessages, ' (silenced by a disable comment)')];
       };
