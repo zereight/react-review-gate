@@ -52,4 +52,27 @@ export function changedFiles(root, sha) {
 }
 
 export const listFiles = (root) => [...new Set(nul(run(root, ['ls-files', '-z', '-c', '-o', '--exclude-standard'])))];
-export const readAt = (root, sha, file) => tryRun(root, ['show', `${sha}:${file}`]);
+
+/** Old versions of many files from one git process: path -> text, or null when it was not there. */
+export function readAllAt(root, sha, files) {
+  const out = new Map();
+  // The batch protocol is line based, so a path with a line break is read on its own.
+  const batch = files.filter((f) => !f.includes('\n'));
+  for (const f of files) if (f.includes('\n')) out.set(f, tryRun(root, ['show', `${sha}:${f}`]));
+  if (!batch.length) return out;
+  const data = execFileSync('git', ['cat-file', '--batch'], { cwd: root, input: batch.map((f) => `${sha}:${f}\n`).join(''), maxBuffer: 1 << 30, stdio: ['pipe', 'pipe', 'pipe'] });
+  let at = 0;
+  for (const file of batch) {
+    const end = data.indexOf(10, at);
+    const head = /^[\da-f]+ (\w+) (\d+)$/.exec(data.toString('utf8', at, end));
+    at = end + 1;
+    if (!head) {
+      out.set(file, null);
+      continue;
+    }
+    const size = Number(head[2]);
+    out.set(file, head[1] === 'blob' ? data.toString('utf8', at, at + size) : null);
+    at += size + 1;
+  }
+  return out;
+}

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { changedFiles, isSource, isTestOrStory, listFiles, openRepo, readAt, resolveBase } from './git.mjs';
+import { changedFiles, isSource, isTestOrStory, listFiles, openRepo, readAllAt, resolveBase } from './git.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -16,10 +16,10 @@ export const scan = (options) => finish(collect(options));
 /** The built-in rules plus the linters asked for. */
 export async function review(options = {}) {
   const result = collect(options);
-  const { root, from, changed } = result;
+  const { root, from, changed, oldText } = result;
   const notes = [];
   if (options.eslint) {
-    const files = changed.filter((c) => isSource(c.file)).map((c) => ({ file: c.file, before: c.before && readAt(root, from.sha, c.before), after: fs.readFileSync(path.join(root, c.file), 'utf8') }));
+    const files = changed.filter((c) => isSource(c.file)).map((c) => ({ file: c.file, before: c.before && oldText.get(c.before), after: fs.readFileSync(path.join(root, c.file), 'utf8') }));
     result.found.push(...(await eslint(root, files, notes)));
   }
   if (options.reactDoctor) {
@@ -38,12 +38,13 @@ function collect({ cwd = process.cwd(), base } = {}) {
   const project = new Project(root, listFiles(root));
   const renamed = new Map(changed.map((c) => [c.file, c.before]));
 
+  const oldText = readAllAt(root, from.sha, changed.map((c) => c.before).filter(Boolean));
   const old = new Map();
   const before = (file) => {
     if (!renamed.has(file)) return isSheet(file) ? project.sheet(file) : project.module(file);
     if (!old.has(file)) {
       const was = renamed.get(file);
-      const text = was && readAt(root, from.sha, was);
+      const text = was && oldText.get(was);
       old.set(file, text === null ? null : isSheet(file) ? readSheet(text) : readModule(file, text));
     }
     return old.get(file);
@@ -124,7 +125,7 @@ function collect({ cwd = process.cwd(), base } = {}) {
     });
   }
 
-  return { root, from, changed, found };
+  return { root, from, changed, found, oldText };
 }
 
 function finish({ from, changed, found }) {
