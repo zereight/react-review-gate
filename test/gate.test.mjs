@@ -255,14 +255,23 @@ test('a caller that overrides a look the shared component sets, in StyleSheet to
   const page = (style, name = 'Button') => `import { ${name} } from './button';\nconst s = StyleSheet.create({ save: { ${style} } });\nexport const Page = () => <${name} style={s.save} />;\n`;
   const b = { 'button.tsx': button, 'a.tsx': page(''), 'b.tsx': page('') };
   const hit = ['overridden-style Button'];
-  assert.deepEqual(found(b, { 'a.tsx': page('padding: 4') }), hit);
+  assert.deepEqual(found(b, { 'a.tsx': page('paddingHorizontal: 4') }), hit);
+  assert.deepEqual(found(b, { 'a.tsx': page('paddingLeft: 4') }), hit);
+  // React Native keeps the narrower paddingHorizontal: 16, so this changes nothing the component set.
+  assert.deepEqual(found(b, { 'a.tsx': page('padding: 4') }), []);
+  const both = (extra) => ({ ...b, 'button.tsx': button.replace('paddingHorizontal: 16', `padding: 8${extra}`) });
+  assert.deepEqual(found(both(', paddingHorizontal: 16'), { 'a.tsx': page('padding: 4') }), hit, 'top and bottom change');
+  // On the web the later one wins.
+  assert.deepEqual(found({ ...b, 'button.tsx': 'export const Button = ({ style }) => <button style={{ paddingInline: 16, ...style }} />;\n' }, { 'a.tsx': page('padding: 4') }), hit);
+  // The component has the last word.
+  assert.deepEqual(found({ ...b, 'button.tsx': button.replace('[s.root, style]', '[style, s.root]') }, { 'a.tsx': page('paddingHorizontal: 4') }), []);
   assert.deepEqual(found(b, { 'a.tsx': page('background: x') }), hit);
   // Placing it, or a look the component leaves open, is the caller's business.
   assert.deepEqual(found(b, { 'a.tsx': page('marginTop: 8, width: 100, paddingTop: 4, borderRadius: 4') }), []);
-  assert.deepEqual(found({ ...b, 'a.tsx': page('padding: 4') }, { 'a.tsx': page('padding: 4, marginTop: 8') }), []);
+  assert.deepEqual(found({ ...b, 'a.tsx': page('paddingLeft: 4') }, { 'a.tsx': page('paddingLeft: 4, marginTop: 8') }), []);
   // The style goes to an inner part, or the component is used once.
-  assert.deepEqual(found({ ...b, 'button.tsx': button.replace('[s.root, style]', 's.root') }, { 'a.tsx': page('padding: 4') }), []);
-  assert.deepEqual(found({ 'button.tsx': button, 'a.tsx': page('') }, { 'a.tsx': page('padding: 4') }), []);
+  assert.deepEqual(found({ ...b, 'button.tsx': button.replace('[s.root, style]', 's.root') }, { 'a.tsx': page('paddingLeft: 4') }), []);
+  assert.deepEqual(found({ 'button.tsx': button, 'a.tsx': page('') }, { 'a.tsx': page('paddingLeft: 4') }), []);
   // Styles made from a theme, in the usual ways.
   for (const make of ['makeStyleSheet((theme) => ({ BODY }))', '(theme) => StyleSheet.create({ BODY })', '(theme) => { return { BODY }; }']) {
     const themed = `const getStyles = ${make.replace('BODY', 'root: { padding: 16 }')};\nexport const Button = ({ style, theme }) => { const s = getStyles(theme); return <Pressable style={[s.root, style]} />; };\n`;

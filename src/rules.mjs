@@ -44,6 +44,12 @@ function looks(prop) {
   return /^(?:color|tintColor|font(?:Size|Weight|Family|Style)|lineHeight|letterSpacing|textTransform)$/.test(prop) ? [prop] : [];
 }
 
+/** How few sides a property names. React Native lets the narrower one win, whichever comes last. */
+const narrowness = (prop) => {
+  if (/^border(?:Radius|Color|Width)?$|^padding$/.test(prop)) return 0;
+  return /^padding(?:Vertical|Horizontal|Block|Inline)$/.test(prop) ? 1 : 2;
+};
+
 const squash = (text) => text.replace(/\s+/g, ' ').trim();
 
 function identifiers(node) {
@@ -276,17 +282,21 @@ function propsOf(mod, { name, fn, value }, load) {
   return props;
 }
 
-/** The looks a component sets on its root, when the caller's `style` lands there too: look -> line. */
+/** The looks a component sets on its root, when the caller's `style` lands there too: look -> places. */
 function ownLooks(mod, name, load) {
   const own = new Map();
-  const add = (d) => looks(d.prop).forEach((look) => own.has(look) || own.set(look, { file: d.at, line: d.line }));
+  const add = (d) => looks(d.prop).forEach((look) => own.set(look, [...(own.get(look) ?? []), { file: d.at, line: d.line, rank: narrowness(d.prop), always: !d.when.length }]));
   const value = mod.values.get(name);
   if (isStyled(value)) styledDecls(mod, value).forEach(add);
   const component = components(mod).find((c) => c.name === name);
   for (const tag of component ? returned(component.fn).flatMap(rootTags) : []) {
     const style = attributes(tag).get('style');
     if (!(style && identifiers(style).includes('style')) && !tag.attributes.properties.some(ts.isJsxSpreadAttribute)) continue;
-    for (const s of style ? styleProps(mod, style) : []) add({ prop: s.prop, line: lineOf(mod, s.node), at: mod.file });
+    // In [style, s.root] the component has the last word, so only what comes before `style` can be overridden.
+    const list = style && ts.isJsxExpression(style) ? unwrap(style.expression) : null;
+    const last = list && ts.isArrayLiteralExpression(list) ? list.elements.findLastIndex((e) => /(?:^|\.)style$/.test(e.getText())) : -1;
+    const parts = last >= 0 ? list.elements.slice(0, last) : style ? [style] : [];
+    for (const s of parts.flatMap((p) => styleProps(mod, p))) add({ prop: s.prop, when: s.when, line: lineOf(mod, s.node), at: mod.file });
     sheetDecls(mod, tag, load).forEach(add);
   }
   return own;
@@ -413,10 +423,21 @@ export function inspect(mod, load) {
     const def = style && load.component(mod.file, tag.tagName);
     if (!def || def.mod.file === mod.file) continue;
     const own = ownLooks(def.mod, def.name, load);
-    const hits = styleProps(mod, style).filter((s) => looks(s.prop).some((look) => own.has(look)));
+    const native = [...def.mod.imports.values()].some((i) => /^react-native$|\/native$/.test(i.from));
+    const beaten = (prop) => {
+      const rank = narrowness(prop);
+      for (const look of looks(prop)) {
+        const places = own.get(look) ?? [];
+        if (native && places.some((p) => p.always && p.rank > rank)) continue;
+        const place = places.find((p) => !native || p.rank <= rank);
+        if (place) return place;
+      }
+      return null;
+    };
+    const hits = styleProps(mod, style).filter((s) => beaten(s.prop));
     if (!hits.length) continue;
     const names = [...new Set(hits.map((s) => s.prop))].sort();
-    const at = own.get(looks(hits[0].prop).find((look) => own.has(look)));
+    const at = beaten(hits[0].prop);
     push('overridden-style', tag.tagName.getText(), tag, { key: `restyle ${def.name} ${names}`, text: `<${tag.tagName.getText()}> style sets ${names.join(', ')}`, detail: `the component sets ${names.length > 1 ? 'them' : 'it'} at ${at.file}:${at.line}`, component: def.name, home: def.mod.file });
   }
 

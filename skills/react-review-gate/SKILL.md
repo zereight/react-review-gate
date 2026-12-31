@@ -13,7 +13,7 @@ description: Review a React or React Native change with the react-review-gate CL
 2. For each entry, open the file at `at`. Open the call site too: `found` names it for `single-caller-prop`; for `inner-style-prop` and `outer-margin`, search for the component's callers. Then set `verdict` to `issue` or `ok` and write a `reason` that names what you saw (a file and line, a token, a caller). "Looks fine" is not a reason.
 3. Read the diff once for what the CLI cannot see:
    - Added booleans that exclude each other (`isPrimary` with `isDanger`). Name the meaningless combination the types allow. Fix: one `variant` union.
-   - A caller that changes a shared component's color, type or padding through `className` or `style`. Fix: a variant it already has; a new variant only if other callers need it. Placing it (width, margin, grid position) is fine.
+   - A caller that changes a shared component's color, type or padding through `className` or `style`. Fix: a variant it already has; a new variant only if other callers need it. Placing it (width, margin, grid position) is fine. `<Button style={{ paddingHorizontal: 4 }}>` makes one button narrower than the rest, so suggest `<Button size="small">`; `<Button style={{ marginTop: 8 }}>` only moves it.
    - Markup built by hand where the project already has the component: a styled `span` for its badge, buttons in a loop with an active state for its toggle group. Search the shared components before you say so.
    - A compound component used without a part it needs: a dialog with no title (a visually hidden one is enough), a tab outside its list, an avatar with no fallback. Read the component to see what it needs.
    - Outer margins in a global stylesheet the component does not import, in Less, or in a mixin.

@@ -30,6 +30,15 @@ src/Card.tsx:4  outer-margin
 | `look-only-disabled` | A button that fades in some state but has no `disabled` prop or similar. The handler's body is not read |
 | `unreadable-file` | A changed file with a syntax error, so it is not skipped silently |
 
+For example, `overridden-style` asks about a caller that changes how a shared component looks, not where it sits:
+
+```tsx
+// Button.tsx sets paddingHorizontal: 16 and accepts `style`
+<Button style={{ paddingHorizontal: 4 }}>Save</Button> // asked: this button is now narrower than the rest
+<Button style={{ marginTop: 8 }}>Save</Button>         // fine: same button, placed lower
+<Button size="small">Save</Button>                     // the usual fix: a variant every screen can use
+```
+
 "Reused" means at least two call sites; the other rules apply to any component. Tests and stories are not counted or checked.
 
 ## Hooks, effects, state and performance
