@@ -21,6 +21,12 @@ src/Card.tsx:4  outer-margin
 2 candidates in 2 changed files, compared with main
 ```
 
+## How it works
+
+The tool finds the places, you or your coding agent decide, and `verify` makes sure none was skipped. It checks that a reason is there, not that it is right.
+
+![Five steps. The tool compares the branch with where it left the base, follows imports to the real call sites, and asks by rule. A person or coding agent answers issue or ok with a reason. Verify exits 0 when all are answered and 1 while any is open.](docs/how-it-works.png)
+
 ## The built-in rules
 
 | Rule | What it reports |
@@ -44,6 +50,12 @@ For example, `overridden-style` asks about a caller that changes how a shared co
 ```
 
 "Reused" means at least two call sites; the other rules apply to any component. Tests and stories are not counted or checked.
+
+## Is it an issue?
+
+One question about the code settles each candidate from the rules above. The exception is `unreadable-file`: fix the syntax, or review the file by hand. [The skill](skills/react-review-gate/SKILL.md) has the same rules as text, with a few more exceptions.
+
+![Decision tree. For seven rules, one question about the code leads to issue with a fix, or to ok with a reason.](docs/decision-tree.png)
 
 ## Hooks, effects, state and performance
 
