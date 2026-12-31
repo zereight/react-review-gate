@@ -18,7 +18,7 @@ It only looks at what your branch adds.
 ## Use it
 
 ```sh
-npm i -D github:zereight/react-review-gate              # not on npm yet
+npm i -D react-review-gate
 
 npx react-review-gate --base main                       # 1. see the questions
 npx react-review-gate init answers.json --base main     # 2. write them to a file

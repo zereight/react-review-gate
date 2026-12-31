@@ -20,7 +20,7 @@ src/Card.tsx:2  single-caller-prop
 ## 쓰는 법
 
 ```sh
-npm i -D github:zereight/react-review-gate              # npm에는 아직 없습니다
+npm i -D react-review-gate
 
 npx react-review-gate --base main                       # 1. 질문 보기
 npx react-review-gate init answers.json --base main     # 2. 질문을 파일로 저장
