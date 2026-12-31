@@ -68,7 +68,7 @@ npx react-review-gate --base main --react-doctor   # needs: npm i -D react-docto
 
 ## With a coding agent
 
-The [skill](skills/react-review-gate/SKILL.md) makes an agent answer every question, then read the diff for what the tool cannot see, such as logic and stale state. Copy it to where your agent reads skills:
+The [skill](skills/react-review-gate/SKILL.md) makes an agent answer every question, then read the diff for what the tool cannot see. It has checklists for [effects](skills/react-review-gate/references/effects.md), [state and lists](skills/react-review-gate/references/react.md) and [React Native](skills/react-review-gate/references/react-native.md), drawn from the official docs. Copy it to where your agent reads skills:
 
 ```sh
 npx degit zereight/react-review-gate/skills/react-review-gate .claude/skills/react-review-gate

@@ -73,7 +73,7 @@ npx react-review-gate --base main --react-doctor   # 먼저 npm i -D react-docto
 
 ## 코딩 에이전트와 함께
 
-[스킬](skills/react-review-gate/SKILL.md)을 넣으면 에이전트가 모든 질문에 답하고, 도구가 못 보는 로직이나 낡은 state까지 읽습니다. 에이전트가 스킬을 읽는 폴더로 복사하세요.
+[스킬](skills/react-review-gate/SKILL.md)을 넣으면 에이전트가 모든 질문에 답하고, 도구가 못 보는 부분까지 읽습니다. 공식 문서를 바탕으로 정리한 [이펙트](skills/react-review-gate/references/effects.md), [state와 목록](skills/react-review-gate/references/react.md), [React Native](skills/react-review-gate/references/react-native.md) 점검표가 들어 있습니다(영문). 에이전트가 스킬을 읽는 폴더로 복사하세요.
 
 ```sh
 npx degit zereight/react-review-gate/skills/react-review-gate .claude/skills/react-review-gate
