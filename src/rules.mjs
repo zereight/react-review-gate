@@ -260,6 +260,7 @@ function componentFunction(value) {
   value = unwrap(value);
   if (isFunction(value)) return value;
   if (isStyled(value)) return null;
+  if (value && ts.isClassLike(value)) return value.members.find((m) => ts.isMethodDeclaration(m) && nameOf(m.name) === 'render' && m.body) ?? null;
   if (value && ts.isCallExpression(value)) for (const a of value.arguments) {
     const fn = componentFunction(a);
     if (fn) return fn;
@@ -297,9 +298,10 @@ export function components(mod) {
 /** Declared props as name -> { node, optional, mod }. `load` opens the file an imported type lives in. */
 function propsOf(mod, { name, fn, value }, load) {
   const props = new Map();
+  let allowed = () => true; // narrowed while reading inside Omit<> or Pick<>
   const add = (node, home, optional) => {
     const key = nameOf(node.name);
-    if (key && !props.has(key)) props.set(key, { node, optional, mod: home });
+    if (key && allowed(key) && !props.has(key)) props.set(key, { node, optional, mod: home });
   };
   const readType = (type, home, depth = 0) => {
     if (!type || depth > 8) return;
@@ -315,6 +317,16 @@ function propsOf(mod, { name, fn, value }, load) {
   const readName = (id, args, home, depth) => {
     if (!ts.isIdentifier(id)) return;
     if (/^(?:Readonly|Partial|PropsWithChildren|PropsWithRef|Required)$/.test(id.text)) return readType(args?.[0], home, depth);
+    if (/^(?:Omit|Pick)$/.test(id.text) && !home.types.has(id.text) && args?.length === 2) {
+      const keys = (ts.isUnionTypeNode(args[1]) ? [...args[1].types] : [args[1]]).map((t) => (ts.isLiteralTypeNode(t) && ts.isStringLiteral(t.literal) ? t.literal.text : null));
+      const outer = allowed;
+      // Keys that are not written out (keyof X) cannot be told, so nothing is left out for them.
+      if (id.text === 'Omit') allowed = (key) => outer(key) && !keys.includes(key);
+      else if (!keys.includes(null)) allowed = (key) => outer(key) && keys.includes(key);
+      readType(args[0], home, depth);
+      allowed = outer;
+      return;
+    }
     const local = home.types.get(id.text);
     if (local) return readType(ts.isTypeAliasDeclaration(local) ? local.type : local, home, depth);
     const from = home.imports.get(id.text);
@@ -324,6 +336,8 @@ function propsOf(mod, { name, fn, value }, load) {
 
   const param = fn.parameters[0];
   readType(param?.type, mod);
+  const component = value && unwrap(value);
+  if (component && ts.isClassLike(component)) readType(component.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.typeArguments?.[0], mod);
   const annotation = mod.declared.get(name)?.type;
   if (!props.size && annotation && ts.isTypeReferenceNode(annotation)) annotation.typeArguments?.forEach((t) => readType(t, mod));
   if (!props.size && value && ts.isCallExpression(value)) value.typeArguments?.forEach((t) => readType(t, mod));

@@ -21,6 +21,20 @@ export const isFunction = (node) =>
 
 const hasModifier = (node, kind) => Boolean(node.modifiers?.some((m) => m.kind === kind));
 
+/** lazy(() => import('./card')) and lazy(() => import('./cards').then((m) => ({ default: m.Card }))) are imports too. */
+function lazyImport(value) {
+  if (!ts.isCallExpression(value) || !/^(?:lazy|dynamic|loadable)$/.test(calleeName(value))) return null;
+  const load = unwrap(value.arguments[0]);
+  let call = load && isFunction(load) && !ts.isBlock(load.body) ? unwrap(load.body) : null;
+  let name = 'default';
+  if (call && ts.isCallExpression(call) && calleeName(call) === 'then' && ts.isPropertyAccessExpression(call.expression)) {
+    name = /(?:default\s*:\s*\w+|=>\s*\w+)\.(\w+)/.exec(call.arguments[0]?.getText() ?? '')?.[1];
+    call = unwrap(call.expression.expression);
+  }
+  const from = call && ts.isCallExpression(call) && call.expression.kind === ts.SyntaxKind.ImportKeyword && call.arguments[0];
+  return name && from && ts.isStringLiteralLike(from) ? { from: from.text, name } : null;
+}
+
 /** One file's syntax tree, with the names a cross-file lookup needs. */
 export function readModule(file, text) {
   const kind = /\.[cm]?ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.TSX;
@@ -87,6 +101,8 @@ export function readModule(file, text) {
         const value = unwrap(d.initializer);
         if (value) {
           mod.values.set(local, value);
+          const lazy = lazyImport(value);
+          if (lazy) mod.imports.set(local, lazy);
           addMembers(local, value);
           if (ts.isCallExpression(value) && calleeName(value) === 'assign' && value.arguments[1]) addMembers(local, unwrap(value.arguments[1]));
         }

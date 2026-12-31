@@ -40,7 +40,7 @@ A reason needs at least 10 characters.
 
 - Components rendered without JSX (`createElement`, a component passed as a prop or kept in a config object) are not counted as call sites.
 - A call site with `{...props}` may pass the prop. The output says how many there are.
-- Imports it cannot resolve are counted by name, and the output says so. It reads `tsconfig` paths, workspace packages, re-exports, aliases, `memo` and `Card.Header` style members.
+- Imports it cannot resolve are counted by name, and the output says so. It reads `tsconfig` paths, workspace packages, re-exports, aliases, `memo`, `lazy(() => import())` and `Card.Header` style members.
 - Booleans that exclude each other need judgment. The skill covers them; the CLI does not.
 - A class is matched to a stylesheet only when the component imports that file. Margins in a global stylesheet loaded elsewhere are not linked to a component; its colors are still checked.
 - Only a selector that is exactly the class (`.card`) counts as the component's own style, inside `@media` and SCSS nesting too. `.page .card` does not.

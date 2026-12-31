@@ -70,6 +70,21 @@ test('tsconfig paths, default exports and memo are followed', () => {
   };
   assert.deepEqual(found(b, { 'ui/card.tsx': b['ui/card.tsx'].replace('title: string }', 'title: string; badge?: string }'), 'a.tsx': use('badge="1"', '~/card', 'Tile', 'Tile') }), ['single-caller-prop Card.badge']);
 });
+test('Omit, Pick and class props are read, and lazy call sites count', () => {
+  const uses = { 'a.tsx': use(''), 'b.tsx': use(''), 'c.tsx': use('') };
+  const one = (make, a = use('note="x"')) => found({ 'card.tsx': make(''), ...uses }, { 'card.tsx': make('note?: string'), 'a.tsx': a });
+  const hit = ['single-caller-prop Card.note'];
+  const fn = (type) => (p) => `type Base = { title: string; x?: number; ${p} };\nexport const Card = ({ title }: ${type}) => <a>{title}</a>;\nexport default Card;\n`;
+  assert.deepEqual(one(fn("Omit<Base, 'x'>")), hit);
+  assert.deepEqual(one(fn("Omit<Base, 'x' | 'note'>")), []);
+  assert.deepEqual(one(fn("Pick<Base, 'title' | 'note'>")), hit);
+  assert.deepEqual(one(fn("Pick<Base, 'title'>")), []);
+  assert.deepEqual(one(fn("Omit<Base, 'x' | 'note'> & { note?: string }")), [], 'it was declared before too');
+  assert.deepEqual(one((p) => `import React from 'react';\nexport class Card extends React.Component<{ title: string; ${p} }> { render() { return <a>{this.props.title}</a>; } }\n`), hit);
+  const lazy = (load) => `const Card = React.lazy(() => ${load});\nexport const S = () => <Card title="a" note="x" />;\n`;
+  assert.deepEqual(one(fn('Base'), lazy("import('./card')")), hit);
+  assert.deepEqual(one(fn('Base'), lazy("import('./card').then((m) => ({ default: m.Card }))")), hit);
+});
 test('an import that leads nowhere is mentioned instead of dropped', () => {
   const [c] = scan({ base: 'main', cwd: repo({ 'card.tsx': card(), 'a.tsx': use(''), 'b.tsx': use('', '@gone/ui') }, { 'card.tsx': card('badge?: string'), 'a.tsx': use('badge="1"') }) }).candidates;
   assert.match(c.detail, /1 with an import that could not be resolved/);
