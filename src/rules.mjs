@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { camel, colorsIn, isSheet, isStyled, readTemplate } from './styles.mjs';
 import { aliasOf, calleeName, isFunction, lineOf, nameOf, unwrap } from './project.mjs';
 
 export const RULES = {
@@ -78,18 +79,26 @@ function outcomes(mod, expr, when = [], depth = 0) {
   if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap((e) => go(e));
   if (ts.isTemplateExpression(node))
     return [{ node, when, text: [node.head, ...node.templateSpans.map((s) => s.literal)].map((p) => p.text).join(' ') }, ...node.templateSpans.flatMap((s) => go(s.expression))];
+  if (isStyled(node)) return [{ node, when }];
   if (isFunction(node)) return returned(node).flatMap((r) => go(r));
   if (ts.isCallExpression(node) && !/^use[A-Z]/.test(calleeName(node)))
     return node.arguments.flatMap((a) => {
       const arg = unwrap(a);
       // clsx({ 'opacity-50': !valid })
-      if (ts.isObjectLiteralExpression(arg) && arg.properties.some((p) => ts.isPropertyAssignment(p) && ts.isStringLiteralLike(p.name)))
-        return arg.properties.filter(ts.isPropertyAssignment).map((p) => ({ node: p.name, when: [...when, p.initializer], text: nameOf(p.name) ?? '' }));
+      if (ts.isObjectLiteralExpression(arg) && arg.properties.some((p) => ts.isPropertyAssignment(p) && !ts.isIdentifier(p.name)))
+        return arg.properties.filter(ts.isPropertyAssignment).flatMap((p) =>
+          ts.isComputedPropertyName(p.name) ? go(p.name.expression, p.initializer) : [{ node: p.name, when: [...when, p.initializer], text: nameOf(p.name) ?? '' }],
+        );
       return go(a);
     });
   if (ts.isIdentifier(node)) {
     const value = constants(mod).get(node.text);
     return value ? go(value) : [];
+  }
+  if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && ts.isIdentifier(node.expression)) {
+    const from = mod.imports.get(node.expression.text)?.from;
+    const cls = ts.isPropertyAccessExpression(node) ? node.name.text : nameOf(node.argumentExpression);
+    if (cls && from && isSheet(from)) return [{ node, when, sheet: from, cls }];
   }
   if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
     let sheet = constants(mod).get(node.expression.text);
@@ -108,9 +117,52 @@ function styleProps(mod, expr) {
     return node.properties.flatMap((p) => {
       if (ts.isSpreadAssignment(p)) return styleProps(mod, p.expression).map((s) => ({ ...s, when: [...when, ...s.when] }));
       if (!ts.isPropertyAssignment(p) || !nameOf(p.name)) return [];
-      return outcomes(mod, p.initializer, when).map((v) => ({ prop: nameOf(p.name), value: v.node, when: v.when, node: p }));
+      // `theme.gap` cannot be followed, but the property is still set.
+      const values = outcomes(mod, p.initializer, when);
+      return (values.length ? values : [{ node: p.initializer, when }]).map((v) => ({ prop: nameOf(p.name), value: v.node, when: v.when, node: p }));
     });
   });
+}
+
+const isNoMargin = (text) => text.replace(/['"]/g, '').trim().split(/\s+/).every((v) => /^(?:-?0(?:px|r?em|%)?|auto|inherit|initial|unset)$/.test(v));
+
+/** What a styled component or css`` sets on its own element, as { prop, text, when, line, at }. */
+function styledDecls(mod, node) {
+  if (!ts.isTaggedTemplateExpression(node))
+    return node.arguments.flatMap((a) => styleProps(mod, a)).map((s) => ({ prop: s.prop, text: s.value.getText(), when: s.when, line: lineOf(mod, s.node), at: mod.file }));
+  return readTemplate(node).decls.filter((d) => d.selectors.includes('')).flatMap((d) => {
+    const base = { prop: camel(d.prop), line: d.line, at: mod.file };
+    const values = d.prop === 'opacity' ? d.parts.flatMap((p) => outcomes(mod, p)) : [];
+    return values.length ? values.map((v) => ({ ...base, text: v.text ?? v.node.getText(), when: v.when })) : [{ ...base, text: d.value, when: [] }];
+  });
+}
+
+/** What the classes, css prop and styled definition of a tag set on it. */
+function sheetDecls(mod, tag, load) {
+  const attrs = attributes(tag);
+  const out = [];
+  const fromClass = (spec, names, when) => {
+    const hit = load.sheet(mod.file, spec);
+    for (const d of hit?.sheet.decls ?? [])
+      if (names.some((n) => d.selectors.includes(`.${n}`))) out.push({ prop: camel(d.prop), text: d.value, when, line: d.line, at: hit.file });
+  };
+  for (const key of ['className', 'css'])
+    for (const o of attrs.get(key) ? outcomes(mod, attrs.get(key)) : []) {
+      if (o.sheet) fromClass(o.sheet, [o.cls], o.when);
+      else if (o.text) for (const spec of mod.sheets) fromClass(spec, o.text.split(/\s+/).filter(Boolean), o.when);
+      else if (isStyled(o.node)) out.push(...styledDecls(mod, o.node).map((d) => ({ ...d, when: [...o.when, ...d.when] })));
+    }
+  const { tagName } = tag;
+  let def = null;
+  if (ts.isIdentifier(tagName)) {
+    if (mod.values.has(tagName.text)) def = { mod, value: mod.values.get(tagName.text) };
+    else if (mod.imports.has(tagName.text)) def = load.value(mod.file, mod.imports.get(tagName.text));
+  } else if (ts.isPropertyAccessExpression(tagName) && ts.isIdentifier(tagName.expression)) {
+    const from = mod.imports.get(tagName.expression.text);
+    if (from?.name === '*') def = load.value(mod.file, { from: from.from, name: tagName.name.text });
+  }
+  if (def && isStyled(def.value)) out.push(...styledDecls(def.mod, def.value));
+  return out;
 }
 
 const attributes = (tag) => {
@@ -122,6 +174,7 @@ const attributes = (tag) => {
 function componentFunction(value) {
   value = unwrap(value);
   if (isFunction(value)) return value;
+  if (isStyled(value)) return null;
   if (value && ts.isCallExpression(value)) for (const a of value.arguments) {
     const fn = componentFunction(a);
     if (fn) return fn;
@@ -180,7 +233,7 @@ function propsOf(mod, { name, fn, value }, load) {
     const local = home.types.get(id.text);
     if (local) return readType(ts.isTypeAliasDeclaration(local) ? local.type : local, home, depth);
     const from = home.imports.get(id.text);
-    const other = from && load(home.file, from);
+    const other = from && load.type(home.file, from);
     if (other) readType(ts.isTypeAliasDeclaration(other.type) ? other.type.type : other.type, other.mod, depth);
   };
 
@@ -194,7 +247,7 @@ function propsOf(mod, { name, fn, value }, load) {
   return props;
 }
 
-function looksDisabled(mod, tag) {
+function looksDisabled(mod, tag, load) {
   if (!PRESSABLE.test(tag.tagName.getText(mod.source))) return null;
   if (tag.attributes.properties.some(ts.isJsxSpreadAttribute)) return null;
   const attrs = attributes(tag);
@@ -206,7 +259,7 @@ function looksDisabled(mod, tag) {
   if (!run || ts.isConditionalExpression(run) || (ts.isBinaryExpression(run) && run.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)) return null;
 
   const states = [];
-  for (const key of ['style', 'className']) {
+  for (const key of ['style', 'className', 'css']) {
     if (!attrs.get(key)) continue;
     for (const s of styleProps(mod, attrs.get(key))) {
       const faded = s.prop === 'opacity' && ts.isNumericLiteral(s.value) && Number(s.value.text) < 1;
@@ -214,13 +267,22 @@ function looksDisabled(mod, tag) {
     }
     for (const o of outcomes(mod, attrs.get(key))) if (o.text) states.push({ when: o.when, faded: DISABLED_CLASS.test(o.text) });
   }
+  for (const d of sheetDecls(mod, tag, load)) states.push({ when: d.when, faded: d.prop === 'opacity' && parseFloat(d.text) < 1 });
   for (const { when, faded } of states) {
     const cond = when.at(-1);
     if (!cond || identifiers(cond).some((n) => INTERACTION.has(n))) continue; // press feedback
-    const text = squash(cond.getText(mod.source));
+    const text = squash(cond.getText());
     if (faded || DISABLED_NAME.test(text)) return { cond: text, handler: handler[0] };
   }
   return null;
+}
+
+const rawColor = ({ prop, line }, value) => ({ rule: 'raw-color', name: camel(prop), line, key: `color ${camel(prop)} ${value}`, text: `${prop}: ${value}` });
+
+/** The same for a stylesheet. Margins are asked about where a component uses the class. */
+export function inspectSheet(file, { decls, broken }) {
+  if (broken) return [{ rule: 'unreadable-file', key: 'unreadable', name: '', line: broken.line, text: broken.text }];
+  return TOKEN_FILE.test(file) ? [] : decls.flatMap((d) => colorsIn(d.prop, d.value).map((c) => rawColor(d, c)));
 }
 
 /**
@@ -233,7 +295,19 @@ export function inspect(mod, load) {
   const push = (rule, name, node, extra = {}, home = mod) =>
     out.push({ rule, name, line: lineOf(home, node), ...(home === mod ? {} : { at: home.file }), ...extra });
 
+  // One question per component and property, however many branches or media queries set it.
+  const marginsOf = (component) => {
+    const asked = new Set();
+    return ({ prop, text, line, at }) => {
+      if (!MARGIN.test(prop) || isNoMargin(text) || asked.has(prop)) return;
+      asked.add(prop);
+      out.push({ rule: 'outer-margin', name: `${component}.${prop}`, line, at, key: `margin ${component} ${prop}`, text: `${prop}: ${squash(text)}`, component });
+    };
+  };
+
   const owners = components(mod);
+  const exported = new Set([...mod.exports.values()].map((e) => e.local));
+  for (const [name, value] of mod.values) if (/^[A-Z]/.test(name) && exported.has(name) && isStyled(value)) styledDecls(mod, value).forEach(marginsOf(name));
   for (const c of owners.filter((o) => o.exported)) {
     for (const [prop, info] of propsOf(mod, c, load)) {
       const label = `${c.name}.${prop}`;
@@ -241,11 +315,12 @@ export function inspect(mod, load) {
       else if (info.optional && !ROOT_STYLE.test(prop) && !NOT_A_SLOT.test(prop))
         push('single-caller-prop', label, info.node, { key: `prop ${label}`, text: prop, component: c.name, prop }, info.mod);
     }
+    const margin = marginsOf(c.name);
     for (const tag of returned(c.fn).flatMap(rootTags)) {
       const attrs = attributes(tag);
-      for (const s of attrs.get('style') ? styleProps(mod, attrs.get('style')) : [])
-        if (MARGIN.test(s.prop) && s.value.getText() !== '0' && !/^['"]auto/.test(s.value.getText()))
-          push('outer-margin', `${c.name}.${s.prop}`, s.node, { key: `margin ${c.name} ${s.prop}`, text: squash(s.node.getText()), component: c.name });
+      for (const key of ['style', 'css'])
+        for (const s of attrs.get(key) ? styleProps(mod, attrs.get(key)) : []) margin({ prop: s.prop, text: s.value.getText(), line: lineOf(mod, s.node), at: mod.file });
+      sheetDecls(mod, tag, load).forEach(margin);
       for (const o of attrs.get('className') ? outcomes(mod, attrs.get('className')) : [])
         for (const cls of (o.text ?? '').split(/\s+/))
           if (MARGIN_CLASS.test(cls.split(':').at(-1))) push('outer-margin', `${c.name}.${cls}`, o.node, { key: `margin ${c.name} ${cls.split(':').at(-1).split('-')[0]}`, text: cls, component: c.name });
@@ -257,6 +332,13 @@ export function inspect(mod, load) {
       for (const o of outcomes(mod, value)) if (o.text && COLOR.test(o.text.trim())) push('raw-color', prop, node, { key: `color ${prop} ${o.text}`, text: `${prop}: ${o.text}` });
     };
     const visit = (node, inStyle) => {
+      if (ts.isTaggedTemplateExpression(node) && isStyled(node)) {
+        for (const d of readTemplate(node).decls) {
+          const inside = COLOR_PROP.test(camel(d.prop)) ? d.parts.flatMap((p) => outcomes(mod, p)).map((o) => o.text?.trim()).filter((t) => t && COLOR.test(t)) : [];
+          for (const c of [...colorsIn(d.prop, d.plain), ...inside]) out.push(rawColor(d, c));
+        }
+      }
+      if (ts.isCallExpression(node) && isStyled(node)) inStyle = true;
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.expression.getText() === 'StyleSheet') inStyle = true;
       if (ts.isJsxAttribute(node)) {
         const name = node.name.getText();
@@ -265,7 +347,7 @@ export function inspect(mod, load) {
           const hit = COLOR_CLASS.exec(node.initializer.getText());
           if (hit) push('raw-color', 'className', node, { key: `color className ${hit[1]}`, text: `className: ${hit[1]}` });
         }
-        if (/style$/i.test(name)) inStyle = true;
+        if (/style$|^css$/i.test(name)) inStyle = true;
       }
       if (inStyle && ts.isPropertyAssignment(node) && COLOR_PROP.test(nameOf(node.name) ?? '')) color(nameOf(node.name), node.initializer, node);
       ts.forEachChild(node, (child) => visit(child, inStyle));
@@ -273,8 +355,15 @@ export function inspect(mod, load) {
     visit(mod.source, false);
   }
 
+  const templates = (node) => {
+    const bad = ts.isTaggedTemplateExpression(node) && isStyled(node) && readTemplate(node).broken;
+    if (bad) out.push({ rule: 'unreadable-file', name: 'css', line: bad.line, key: `css ${bad.text}`, text: `CSS in a template: ${bad.text}` });
+    ts.forEachChild(node, templates);
+  };
+  templates(mod.source);
+
   for (const tag of mod.tags) {
-    const hit = looksDisabled(mod, tag);
+    const hit = looksDisabled(mod, tag, load);
     if (!hit) continue;
     const name = tag.tagName.getText(mod.source);
     const owner = owners.find((o) => o.fn.pos <= tag.pos && tag.end <= o.fn.end)?.name ?? 'file';

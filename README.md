@@ -23,12 +23,19 @@ src/Card.tsx:4  outer-margin
 | --- | --- |
 | `single-caller-prop` | A new optional prop on a reused component that exactly one call site passes |
 | `inner-style-prop` | A new `titleStyle`, `iconClassName` or similar. `style`, `className` and `containerStyle` are fine |
-| `outer-margin` | A reused component whose root now sets its own margin (style objects, `StyleSheet`, Tailwind classes) |
+| `outer-margin` | A reused component whose root now sets its own margin |
 | `raw-color` | A new hand-written color, outside files whose path has a word like `theme`, `tokens`, `colors` or `palette` |
 | `look-only-disabled` | A button that fades in some state but has no `disabled` prop or similar. The handler's body is not read |
 | `unreadable-file` | A changed file with a syntax error, so it is not skipped silently |
 
 "Reused" means at least two call sites; the other rules apply to any component. Tests and stories are not counted or checked.
+
+## Where it reads styles
+
+- **React Native:** `style` objects, `StyleSheet.create`, styled-components
+- **Web:** `.css` and `.scss` files, CSS Modules, styled-components, Emotion (`styled`, `css`), Tailwind classes, `style` objects
+
+When only a stylesheet changes, the components that import it are checked too. Token definitions such as `--brand: #123` and `$brand: #123` are not reported as raw colors.
 
 ## Every candidate gets an answer
 
@@ -72,9 +79,12 @@ Commit the answer file, and check it on pull requests:
 - A call site with `{...props}` may pass the prop. The output says how many there are.
 - Imports it cannot resolve are counted by name, and the output says so. It reads `tsconfig` paths, workspace packages, re-exports, aliases, `memo` and `Card.Header` style members.
 - Booleans that exclude each other need judgment. The skill covers them; the CLI does not.
+- A class is matched to a stylesheet only when the component imports that file. Margins in a global stylesheet loaded elsewhere are not linked to a component; its colors are still checked.
+- Only a selector that is exactly the class (`.card`) counts as the component's own style, inside `@media` and SCSS nesting too. `.page .card` does not.
+- Less, Sass's indented syntax, and margins set by a mixin (`@include`, `${mixin}`) are not read. Neither are Tailwind's palette colors (`bg-red-500`).
 - `raw-color` does not know whether you have a matching token.
 
-Node 20 or later. The only dependency is `typescript`, used as a parser. It does not run your code or use the network.
+Node 20 or later. It uses `typescript`, `postcss` and `postcss-scss` as parsers. It does not run your code or use the network.
 
 ## License
 

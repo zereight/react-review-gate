@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { isSheet, readSheet } from './styles.mjs';
 
 export const unwrap = (node) => {
   while (
@@ -31,6 +32,7 @@ export function readModule(file, text) {
     imports: new Map(), // local name -> { from, name }
     exports: new Map(), // exported name -> { local } | { from, name }
     stars: [],
+    sheets: [], // import './card.css'
     values: new Map(), // local name -> function, class or initializer
     declared: new Map(), // local name -> variable declaration, for its type
     types: new Map(),
@@ -49,7 +51,9 @@ export function readModule(file, text) {
   for (const st of source.statements) {
     const exported = hasModifier(st, ts.SyntaxKind.ExportKeyword);
     const isDefault = hasModifier(st, ts.SyntaxKind.DefaultKeyword);
-    if (ts.isImportDeclaration(st) && st.importClause) {
+    if (ts.isImportDeclaration(st) && !st.importClause) {
+      if (isSheet(st.moduleSpecifier.text)) mod.sheets.push(st.moduleSpecifier.text);
+    } else if (ts.isImportDeclaration(st)) {
       const from = st.moduleSpecifier.text;
       if (st.importClause.name) mod.imports.set(st.importClause.name.text, { from, name: 'default' });
       const named = st.importClause.namedBindings;
@@ -108,7 +112,7 @@ export function readModule(file, text) {
 
 export const lineOf = (mod, node) => mod.source.getLineAndCharacterOfPosition(node.getStart(mod.source)).line + 1;
 
-const EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs', '.native.tsx', '.ios.tsx', '.android.tsx', '.web.tsx', '.native.ts', '.ios.ts'];
+export const EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs', '.native.tsx', '.ios.tsx', '.android.tsx', '.web.tsx', '.native.ts', '.ios.ts'];
 const CONDITIONS = ['source', 'react-native', 'import', 'module', 'default', 'require', 'browser', 'node', 'types'];
 
 const packageName = (spec) => spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
@@ -120,6 +124,7 @@ export class Project {
     this.files = files;
     this.known = new Set(files);
     this.modules = new Map();
+    this.stylesheets = new Map();
     this.resolved = new Map();
     this.configs = new Map();
     this.packages = new Map();
@@ -147,6 +152,25 @@ export class Project {
       this.modules.set(file, mod);
     }
     return this.modules.get(file);
+  }
+
+  sheet(file) {
+    if (!this.stylesheets.has(file)) this.stylesheets.set(file, readSheet(fs.readFileSync(path.join(this.root, file), 'utf8')));
+    return this.stylesheets.get(file);
+  }
+
+  /** TypeScript does not resolve stylesheets, so tsconfig paths are applied here. */
+  aliased(spec, dir) {
+    const { paths = {}, pathsBasePath, baseUrl } = this.options(dir);
+    const from = baseUrl ?? pathsBasePath;
+    if (!from) return null;
+    const targets = Object.entries(paths).flatMap(([pattern, list]) => {
+      const [head, tail] = pattern.split('*');
+      if (tail === undefined) return pattern === spec ? list : [];
+      return spec.startsWith(head) && spec.endsWith(tail) ? list.map((t) => t.replace('*', spec.slice(head.length, spec.length - tail.length))) : [];
+    });
+    if (baseUrl) targets.push(spec);
+    return targets.map((t) => path.relative(this.root, path.resolve(from, t)).split(path.sep).join('/')).find((f) => this.known.has(f)) ?? null;
   }
 
   probe(target) {
@@ -215,6 +239,7 @@ export class Project {
     const key = `${dir}\0${spec}`;
     if (this.resolved.has(key)) return this.resolved.get(key);
     let hit = spec.startsWith('.') ? this.probe(path.posix.join(dir, spec)) : this.workspaceFile(spec);
+    if (!hit && isSheet(spec)) hit = this.aliased(spec, dir);
     if (!hit) {
       const found = ts.resolveModuleName(spec, path.join(this.root, from), this.options(dir), ts.sys).resolvedModule;
       if (found) {

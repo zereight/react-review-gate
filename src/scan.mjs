@@ -1,43 +1,70 @@
 import { createHash } from 'node:crypto';
 import { changedFiles, isSource, isTestOrStory, listFiles, openRepo, readAt, resolveBase } from './git.mjs';
-import { Project, readModule } from './project.mjs';
-import { inspect } from './rules.mjs';
+import path from 'node:path';
+import { EXTENSIONS, Project, readModule } from './project.mjs';
+import { inspect, inspectSheet } from './rules.mjs';
+import { isSheet, isStyled, readSheet } from './styles.mjs';
 
 const MIN_CALL_SITES = 2; // fewer, and the component is not reused, so reuse rules do not apply
 
 export function scan({ cwd = process.cwd(), base } = {}) {
   const root = openRepo(cwd);
   const from = resolveBase(root, base);
-  const changed = changedFiles(root, from.sha).filter((c) => isSource(c.file) && !isTestOrStory(c.file));
+  const changed = changedFiles(root, from.sha).filter((c) => (isSource(c.file) || isSheet(c.file)) && !isTestOrStory(c.file));
   const project = new Project(root, listFiles(root));
   const renamed = new Map(changed.map((c) => [c.file, c.before]));
 
   const old = new Map();
   const before = (file) => {
+    if (!renamed.has(file)) return isSheet(file) ? project.sheet(file) : project.module(file);
     if (!old.has(file)) {
-      const path = renamed.has(file) ? renamed.get(file) : file;
-      const text = path && readAt(root, from.sha, path);
-      old.set(file, text === null ? null : readModule(file, text));
+      const was = renamed.get(file);
+      const text = was && readAt(root, from.sha, was);
+      old.set(file, text === null ? null : isSheet(file) ? readSheet(text) : readModule(file, text));
     }
     return old.get(file);
   };
-  const typeLoader = (open) => (file, { from: spec, name }) => {
-    const target = project.resolve(spec, file);
-    if (!target || target === 'external') return null;
-    const hit = project.findExport(target, name);
-    const mod = hit?.file && open(hit.file);
-    const type = mod?.types.get(hit.local);
-    return type ? { mod, type } : null;
+  const after = (file) => (isSheet(file) ? project.sheet(file) : project.module(file));
+
+  // An old import may name a file this change moved.
+  const movedTo = new Map(changed.filter((c) => c.before && c.before !== c.file).map((c) => [c.before, c.file]));
+  const resolveBefore = (spec, file) => {
+    if (movedTo.size && spec.startsWith('.')) {
+      const target = path.posix.join(path.posix.dirname(renamed.get(file) ?? file), spec);
+      for (const end of ['', ...EXTENSIONS, ...EXTENSIONS.map((e) => `/index${e}`)]) {
+        if (movedTo.has(target + end)) return movedTo.get(target + end);
+        if (project.known.has(target + end)) return target + end;
+      }
+    }
+    return project.resolve(spec, file);
   };
+  const loader = (open, resolve) => {
+    const find = (kind) => (file, { from: spec, name }) => {
+      const target = resolve(spec, file);
+      if (!target || target === 'external' || isSheet(target)) return null;
+      const hit = project.findExport(target, name);
+      const mod = hit?.file && open(hit.file);
+      return mod?.[kind].has(hit.local) ? { mod, type: mod.types.get(hit.local), value: mod.values.get(hit.local) } : null;
+    };
+    const sheet = (file, spec) => {
+      const target = resolve(spec, file);
+      const read = target && isSheet(target) && open(target);
+      return read ? { file: target, sheet: read } : null;
+    };
+    return { type: find('types'), value: find('values'), sheet };
+  };
+  const loadBefore = loader(before, resolveBefore);
+  const loadAfter = loader(after, (spec, file) => project.resolve(spec, file));
 
   let found = [];
-  for (const { file } of changed) {
-    const mod = project.module(file);
+  const look = (file, version, load) => (isSheet(file) ? inspectSheet(file, version) : inspect(version, load));
+  for (const file of [...changed.map((c) => c.file), ...styledBy(project, changed.map((c) => c.file))]) {
+    const mod = after(file);
     if (!mod) continue;
     const was = before(file);
     const had = new Map();
-    if (was && !was.broken) for (const f of inspect(was, typeLoader(before))) had.set(f.key, (had.get(f.key) ?? 0) + 1);
-    for (const f of inspect(mod, typeLoader((p) => project.module(p)))) {
+    if (was && !was.broken) for (const f of look(file, was, loadBefore)) had.set(f.key, (had.get(f.key) ?? 0) + 1);
+    for (const f of look(file, mod, loadAfter)) {
       const left = had.get(f.key) ?? 0;
       if (left > 0) had.set(f.key, left - 1);
       else found.push({ ...f, file });
@@ -79,6 +106,18 @@ export function scan({ cwd = process.cwd(), base } = {}) {
     })
     .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.id.localeCompare(b.id));
   return { base: from.ref, baseSha: from.sha, filesChecked: changed.length, candidates };
+}
+
+/** Unchanged components that import a changed stylesheet or styled component. */
+function styledBy(project, changed) {
+  const styles = new Set(changed.filter((f) => isSheet(f) || [...(project.module(f)?.values.values() ?? [])].some(isStyled)));
+  if (!styles.size) return [];
+  const skip = new Set(changed);
+  return project.files.filter((file) => {
+    if (skip.has(file) || !/\.[jt]sx?$/.test(file) || isTestOrStory(file)) return false;
+    const mod = project.module(file);
+    return mod && [...mod.sheets, ...[...mod.imports.values()].map((i) => i.from)].some((spec) => styles.has(project.resolve(spec, file)));
+  });
 }
 
 /** Returns what is still missing. An empty list means every candidate has an answer. */

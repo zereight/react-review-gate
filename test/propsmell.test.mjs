@@ -88,6 +88,7 @@ test('outer margin on the root of a reused component only', () => {
   assert.deepEqual(found({ 'card.tsx': sheet(''), ...uses }, { 'card.tsx': sheet('marginTop: 8') }), ['outer-margin Card.marginTop']);
   assert.deepEqual(found({ 'card.tsx': sheet(''), ...uses }, { 'card.tsx': sheet('', 'marginTop: 8') }), []);
   assert.deepEqual(found({ 'card.tsx': sheet('marginTop: 8'), ...uses }, { 'card.tsx': sheet('marginTop: GAP') }), []);
+  assert.deepEqual(found({ 'card.tsx': sheet(''), ...uses }, { 'card.tsx': sheet('marginTop: theme.gap') }), ['outer-margin Card.marginTop']);
   assert.deepEqual(found({ 'card.tsx': sheet(''), 'a.tsx': use('') }, { 'card.tsx': sheet('marginTop: 8') }), []);
   const tw = (c) => `export const Card = ({ title }) => <div className="${c}" />;\n`;
   assert.deepEqual(found({ 'card.tsx': tw('p-4'), ...uses }, { 'card.tsx': tw('p-4 md:mt-2 mx-auto') }), ['outer-margin Card.md:mt-2']);
@@ -110,6 +111,54 @@ test('looks disabled but still presses', () => {
   for (const fine of ['style={{ opacity: ok ? 1 : 0.3 }} disabled={!ok}', 'style={{ opacity: ok ? 1 : 0.3 }} {...rest}', 'style={({ pressed }) => ({ opacity: pressed ? 0.5 : 1 })}', 'style={({ pressed }) => [ok && pressed && { opacity: 0.5 }]}', 'style={{ opacity: 0.5 }}'])
     assert.deepEqual(found({}, p(fine)), [], fine);
   assert.deepEqual(found({}, { 'x.tsx': 'export const X = ({ ok }) => <Pressable onPress={ok ? send : undefined} style={{ opacity: ok ? 1 : 0.3 }} />;\n' }), []);
+});
+const page = { 'a.tsx': use(''), 'b.tsx': use('') };
+const comp = (imports, root, tail = '') => `${imports}\nexport const Card = ({ title, ok }) => ${root};\n${tail}`;
+test('margins in CSS Modules, SCSS and plain CSS, even when only the stylesheet changed', () => {
+  const at = (before, change) => scan({ cwd: repo({ ...page, ...before }, change), base: 'main' }).candidates.map((c) => `${c.rule} ${c.name} ${c.file}:${c.line}`);
+  const mod = comp("import s from './card.module.css';", '<div className={clsx(s.root, ok && s.on)}><i className={s.inner} /></div>');
+  assert.deepEqual(at({ 'card.tsx': mod, 'card.module.css': '.root {}\n.inner {}\n' }, { 'card.module.css': '.root {\n  margin-top: 8px;\n}\n.inner { margin: 4px }\n' }), ['outer-margin Card.marginTop card.module.css:2']);
+  assert.deepEqual(at({ 'card.tsx': mod, 'card.module.css': '' }, { 'card.module.css': '.root { margin: 0 auto }\n.root .inner, .root > p { margin: 4px }\n' }), []);
+  const plain = comp("import './card.scss';", '<div className="card big" />');
+  assert.deepEqual(at({ 'card.tsx': plain, 'card.scss': '' }, { 'card.scss': '// note\n.card {\n  &__title { margin: 1px }\n  @media (min-width: 9px) { margin-bottom: $gap; }\n}\n' }), ['outer-margin Card.marginBottom card.scss:4']);
+  const alias = comp("import s from '@/card.module.css';", "<div className={s['root']} />");
+  assert.deepEqual(at({ 'tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./css/*"]}}}', 'card.tsx': alias, 'css/card.module.css': '' }, { 'css/card.module.css': '.root { margin: 1px }' }), ['outer-margin Card.margin css/card.module.css:1']);
+});
+test('a moved stylesheet is not a new margin or color', () => {
+  const css = '.root { margin: 8px; color: #123456; padding: 1px 2px 3px 4px }\n';
+  const dir = repo({ ...page, 'card.tsx': comp("import s from './card.module.css';", '<div className={s.root} />'), 'card.module.css': css }, { 'card.tsx': comp("import s from './css/card.module.css';", '<div className={s.root} />'), 'css/card.module.css': css });
+  fs.rmSync(path.join(dir, 'card.module.css'));
+  execFileSync('git', ['add', '-A'], { cwd: dir });
+  assert.deepEqual(scan({ cwd: dir, base: 'main' }).candidates, []);
+});
+test('margins in styled-components and Emotion', () => {
+  const styled = (css) => comp("import styled from 'styled-components';", '<Root><Title /></Root>', `const Root = styled.div<{ on: boolean }>\`${css}\`;\nconst Title = styled.b\`margin: 1px;\`;\n`);
+  assert.deepEqual(found({ ...page, 'card.tsx': styled('') }, { 'card.tsx': styled('\n  ${mixin}\n  margin-top: ${(p) => p.gap}px;\n  &:hover { margin-left: 1px; }\n') }), ['outer-margin Card.marginTop']);
+  const parts = { ...page, 'card.tsx': comp("import * as S from './card.styles';", '<S.Root />') };
+  const file = (css) => `import styled from '@emotion/styled';\nexport const Root = styled('div')(${css});\n`;
+  assert.deepEqual(found({ ...parts, 'card.styles.ts': file('{}') }, { 'card.styles.ts': file('({ theme }) => ({ marginTop: theme.gap })') }), ['outer-margin Card.marginTop']);
+  for (const css of ['{{ margin: 8 }}', '{css`margin: 8px;`}']) assert.deepEqual(found({ ...page, 'card.tsx': comp('', '<div />') }, { 'card.tsx': comp('', `<div css=${css} />`) }), ['outer-margin Card.margin'], css);
+  const self = (css) => `import styled from 'styled-components';\nexport const Card = styled.div\`${css}\`;\n`;
+  assert.deepEqual(found({ ...page, 'card.tsx': self('') }, { 'card.tsx': self('margin: 8px;') }), ['outer-margin Card.margin']);
+});
+test('colors in stylesheets and templates, but not token definitions', () => {
+  const css = '.a { border: 1px solid #eee; color: var(--x, #fff); background: url(#abc) }\n.b { color: white; white-space: nowrap; animation: red 1s; box-shadow: 0 0 1px rgba(0, 0, 0, 0.5) }\n:root { --brand: #123 }\n$brand: #123;\n';
+  assert.deepEqual(found({}, { 'x.scss': css }), ['raw-color border', 'raw-color boxShadow', 'raw-color color']);
+  assert.deepEqual(found({}, { 'styles/theme.css': css, 'x.min.css': css }), []);
+  assert.deepEqual(found({ 'x.css': '.a { color: #eee }\n' }, { 'x.css': '\n.b {}\n.a { color: #eee }\n' }), []);
+  assert.deepEqual(found({}, { 'x.tsx': "const A = styled.a`\n  color: ${(p) => (p.on ? '#111' : p.theme.text)};\n  border: 1px solid ${line};\n  background: #222;\n`;\nconst B = css({ color: '#333' });\n" }), ['raw-color color', 'raw-color background', 'raw-color color']);
+  assert.deepEqual(found({}, { 'x.css': '.a { color: red' }), ['unreadable-file ']);
+});
+test('template shapes that are not plain CSS still parse', () => {
+  const t = 'const ring = css`2px solid ${line}`;\nconst A = styled.a`\n  color: ${c};\n  // a note\n  ${(p) =>\n    p.on &&\n    css`flex: 1;`}\n  &: ${hover},\n  &:focus {\n    color: #111;\n  }\n`;\n';
+  assert.deepEqual(scan({ cwd: repo({}, { 'x.tsx': t }), base: 'main' }).candidates.map((c) => `${c.rule}:${c.line}`), ['raw-color:10']);
+});
+test('a class or styled button that fades but still presses', () => {
+  const x = (body) => ({ 'x.module.css': '.on { opacity: 1 }\n.dim { opacity: 0.4 }\n.btn:hover { opacity: 0.4 }\n', 'x.tsx': `import s from './x.module.css';\nexport const X = ({ ok }) => ${body};\n` });
+  for (const cls of ['ok ? s.on : s.dim', 'clsx(s.btn, !ok && s.dim)', 'clsx({ [s.dim]: !ok })', '`${s.btn} ${ok ? s.on : s.dim}`']) assert.deepEqual(found({}, x(`<button onClick={go} className={${cls}} />`)), ['look-only-disabled X.button'], cls);
+  assert.deepEqual(found({}, x('<button onClick={go} className={ok ? s.on : s.btn} />')), []);
+  assert.deepEqual(found({}, x('<button onClick={go} disabled={!ok} className={ok ? s.on : s.dim} />')), []);
+  assert.deepEqual(found({}, { 'y.tsx': 'const SendButton = styled.button`opacity: ${(p) => (p.$off ? 0.4 : 1)};`;\nexport const Y = () => <SendButton $off={off} onClick={go} />;\n' }), ['look-only-disabled Y.SendButton']);
 });
 test('a file with a syntax error has to be answered for, and tests are skipped', () => {
   assert.deepEqual(found({}, { 'x.tsx': 'export const X = () => <div', 'y.test.tsx': 'const a = <A color="#fff" />;' }), ['unreadable-file ']);
