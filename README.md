@@ -25,6 +25,7 @@ src/Card.tsx:4  outer-margin
 | `inner-style-prop` | A new `titleStyle`, `iconClassName` or similar. `style`, `className` and `containerStyle` are fine |
 | `escape-hatch-prop` | A new `renderFooter`, `customHeader` or `overrideX`. List renderers (`renderItem`, `renderRow`, `renderSectionHeader`) are fine; other `render` props are asked about |
 | `outer-margin` | A reused component whose root now sets its own margin |
+| `overridden-style` | A caller whose `style` changes a color, font, padding, border or radius that the shared component sets on its root. Placing it (margin, width, flex) is fine |
 | `raw-color` | A new hand-written color, outside files whose path has a word like `theme`, `tokens`, `colors` or `palette` |
 | `look-only-disabled` | A button that fades in some state but has no `disabled` prop or similar. The handler's body is not read |
 | `unreadable-file` | A changed file with a syntax error, so it is not skipped silently |
@@ -102,6 +103,7 @@ Commit the answer file, and check it on pull requests:
 - A class is matched to a stylesheet only when the component imports that file. Margins in a global stylesheet loaded elsewhere are not linked to a component; its colors are still checked.
 - Only a selector that is exactly the class (`.card`) counts as the component's own style, inside `@media` and SCSS nesting too. `.page .card` does not.
 - Less, Sass's indented syntax, and margins set by a mixin (`@include`, `${mixin}`) are not read. Tailwind's palette colors (`bg-red-500`) need `@shadcn/lint`, see above.
+- `overridden-style` compares `style` only. For Tailwind classes use `@shadcn/lint`. It cannot read style helpers imported from another file, such as `atoms.p_md`.
 - `raw-color` does not know whether you have a matching token.
 
 Node 20 or later. It uses `typescript`, `postcss` and `postcss-scss` as parsers. The built-in rules do not run your code or use the network. `--eslint` and `--react-doctor` run those tools, and your ESLint config with them.

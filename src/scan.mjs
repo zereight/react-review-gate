@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { changedFiles, isSource, isTestOrStory, listFiles, openRepo, readAt, resolveBase } from './git.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import ts from 'typescript';
 import { EXTENSIONS, Project, readModule } from './project.mjs';
 import { eslint, reactDoctor } from './linters.mjs';
 import { inspect, inspectSheet } from './rules.mjs';
@@ -74,7 +75,13 @@ function collect({ cwd = process.cwd(), base } = {}) {
       const read = target && isSheet(target) && open(target);
       return read ? { file: target, sheet: read } : null;
     };
-    return { type: find('types'), value: find('values'), sheet };
+    const component = (file, tagName) => {
+      if (ts.isIdentifier(tagName) && /^[a-z]/.test(tagName.text)) return null;
+      const hit = project.findTag(file, tagName);
+      const mod = hit?.file && !hit.namespace && open(hit.file);
+      return mod && !mod.broken ? { mod, name: hit.local } : null;
+    };
+    return { type: find('types'), value: find('values'), sheet, component };
   };
   const loadBefore = loader(before, resolveBefore);
   const loadAfter = loader(after, (spec, file) => project.resolve(spec, file));
@@ -98,9 +105,10 @@ function collect({ cwd = process.cwd(), base } = {}) {
     const uses = project.usages(isTestOrStory);
     found = found.filter((f) => {
       if (!f.component) return true;
-      const known = uses.found.get(`${f.file}#${f.component}`) ?? [];
+      const known = uses.found.get(`${f.home ?? f.file}#${f.component}`) ?? [];
       const maybe = uses.unresolved.get(f.component) ?? [];
       if (known.length + maybe.length < MIN_CALL_SITES) return false;
+      if (f.rule === 'overridden-style') return true;
       if (f.rule === 'outer-margin') {
         f.detail = `${known.length} call site${known.length === 1 ? '' : 's'}`;
       } else {

@@ -7,6 +7,7 @@ export const RULES = {
   'inner-style-prop': 'This new prop lets callers style an inner part. Would a variant, a size or children do?',
   'escape-hatch-prop': 'This new prop swaps out part of the component. Is it time to export the parts for callers to compose?',
   'outer-margin': 'This reusable component now sets its own outer margin. Should the parent set the spacing?',
+  'overridden-style': 'This caller changes a look the component sets for itself. Is there a variant for it, or should there be one?',
   'raw-color': 'This color is written by hand. Is there a design token for it?',
   'look-only-disabled': 'This looks disabled in some state, but has no disabled prop. Does the handler still run?',
   'unchecked-by-linter': 'The linter did not finish here. Run it again, or review these files by hand.',
@@ -30,6 +31,18 @@ const BLOCKED = /^(?:disabled|isDisabled|aria-disabled|accessibilityState|pointe
 const DISABLED_NAME = /disabled|loading/i;
 const DISABLED_CLASS = /(?:^|\s)(?:opacity-(?:\d|[1-9]\d)|cursor-not-allowed)(?:\s|$)/;
 const INTERACTION = new Set(['pressed', 'isPressed', 'hovered', 'isHovered', 'focused', 'isFocused']);
+
+const SIDES = { '': 'TBLR', Vertical: 'TB', Block: 'TB', Horizontal: 'LR', Inline: 'LR', Top: 'T', BlockStart: 'T', Bottom: 'B', BlockEnd: 'B', Left: 'L', Start: 'L', InlineStart: 'L', Right: 'R', End: 'R', InlineEnd: 'R' };
+
+/** What a style property decides about the look, so that `padding` meets `paddingTop`. Layout gives []. */
+function looks(prop) {
+  if (prop.startsWith('padding')) return [...(SIDES[prop.slice(7)] ?? '')].map((side) => `padding${side}`);
+  if (/^border.*Radius$/.test(prop)) return ['radius'];
+  if (/^border.*Color$/.test(prop)) return ['borderColor'];
+  if (/^border.*Width$/.test(prop)) return ['borderWidth'];
+  if (/^background(?:Color)?$/.test(prop)) return ['background'];
+  return /^(?:color|tintColor|font(?:Size|Weight|Family|Style)|lineHeight|letterSpacing|textTransform)$/.test(prop) ? [prop] : [];
+}
 
 const squash = (text) => text.replace(/\s+/g, ' ').trim();
 
@@ -68,6 +81,19 @@ const returned = (fn) => {
   return out;
 };
 
+/** The object behind `StyleSheet.create({...})`, or behind `getStyles(theme)` when getStyles is in this file. */
+function sheetObject(mod, value, depth = 0) {
+  const node = unwrap(value);
+  if (!node || depth > 6) return null;
+  if (ts.isObjectLiteralExpression(node)) return node;
+  const go = (n) => sheetObject(mod, n, depth + 1);
+  if (isFunction(node)) return returned(node).map(go).find(Boolean) ?? null;
+  if (!ts.isCallExpression(node)) return null;
+  const maker = ts.isIdentifier(node.expression) && (constants(mod).get(node.expression.text) ?? mod.values.get(node.expression.text));
+  const arg = unwrap(node.arguments[0]);
+  return (arg && (ts.isObjectLiteralExpression(arg) || isFunction(arg)) && go(arg)) || (maker && go(maker)) || null;
+}
+
 /** The values an expression can take, each with the conditions that lead to it. */
 function outcomes(mod, expr, when = [], depth = 0) {
   const node = unwrap(expr);
@@ -105,9 +131,8 @@ function outcomes(mod, expr, when = [], depth = 0) {
     if (cls && from && isSheet(from)) return [{ node, when, sheet: from, cls }];
   }
   if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
-    let sheet = constants(mod).get(node.expression.text);
-    if (sheet && ts.isCallExpression(sheet)) sheet = unwrap(sheet.arguments[0]);
-    const entry = sheet && ts.isObjectLiteralExpression(sheet) && sheet.properties.find((p) => ts.isPropertyAssignment(p) && nameOf(p.name) === node.name.text);
+    const sheet = sheetObject(mod, constants(mod).get(node.expression.text));
+    const entry = sheet && sheet.properties.find((p) => ts.isPropertyAssignment(p) && nameOf(p.name) === node.name.text);
     return entry ? go(entry.initializer) : [];
   }
   if (ts.isStringLiteralLike(node)) return [{ node, when, text: node.text }];
@@ -251,6 +276,22 @@ function propsOf(mod, { name, fn, value }, load) {
   return props;
 }
 
+/** The looks a component sets on its root, when the caller's `style` lands there too: look -> line. */
+function ownLooks(mod, name, load) {
+  const own = new Map();
+  const add = (d) => looks(d.prop).forEach((look) => own.has(look) || own.set(look, { file: d.at, line: d.line }));
+  const value = mod.values.get(name);
+  if (isStyled(value)) styledDecls(mod, value).forEach(add);
+  const component = components(mod).find((c) => c.name === name);
+  for (const tag of component ? returned(component.fn).flatMap(rootTags) : []) {
+    const style = attributes(tag).get('style');
+    if (!(style && identifiers(style).includes('style')) && !tag.attributes.properties.some(ts.isJsxSpreadAttribute)) continue;
+    for (const s of style ? styleProps(mod, style) : []) add({ prop: s.prop, line: lineOf(mod, s.node), at: mod.file });
+    sheetDecls(mod, tag, load).forEach(add);
+  }
+  return own;
+}
+
 function looksDisabled(mod, tag, load) {
   if (!PRESSABLE.test(tag.tagName.getText(mod.source))) return null;
   if (tag.attributes.properties.some(ts.isJsxSpreadAttribute)) return null;
@@ -366,6 +407,18 @@ export function inspect(mod, load) {
     ts.forEachChild(node, templates);
   };
   templates(mod.source);
+
+  for (const tag of mod.tags) {
+    const style = attributes(tag).get('style');
+    const def = style && load.component(mod.file, tag.tagName);
+    if (!def || def.mod.file === mod.file) continue;
+    const own = ownLooks(def.mod, def.name, load);
+    const hits = styleProps(mod, style).filter((s) => looks(s.prop).some((look) => own.has(look)));
+    if (!hits.length) continue;
+    const names = [...new Set(hits.map((s) => s.prop))].sort();
+    const at = own.get(looks(hits[0].prop).find((look) => own.has(look)));
+    push('overridden-style', tag.tagName.getText(), tag, { key: `restyle ${def.name} ${names}`, text: `<${tag.tagName.getText()}> style sets ${names.join(', ')}`, detail: `the component sets ${names.length > 1 ? 'them' : 'it'} at ${at.file}:${at.line}`, component: def.name, home: def.mod.file });
+  }
 
   for (const tag of mod.tags) {
     const hit = looksDisabled(mod, tag, load);

@@ -250,3 +250,24 @@ test('--eslint brings in what @shadcn/lint says about restyling and palette colo
   // no-arbitrary-values is on too, but the project's own lint run handles it.
   assert.deepEqual(candidates.map((c) => `${c.rule}:${c.line}`).sort(), ['raw-color:5', 'shadcn/no-raw-colors:5', 'shadcn/no-restyle:4']);
 });
+test('a caller that overrides a look the shared component sets, in StyleSheet too', () => {
+  const button = `import { Pressable, StyleSheet } from 'react-native';\nexport const Button = ({ style, onPress }) => <Pressable onPress={onPress} style={[s.root, style]} />;\nconst s = StyleSheet.create({ root: { paddingHorizontal: 16, backgroundColor: theme.primary } });\n`;
+  const page = (style, name = 'Button') => `import { ${name} } from './button';\nconst s = StyleSheet.create({ save: { ${style} } });\nexport const Page = () => <${name} style={s.save} />;\n`;
+  const b = { 'button.tsx': button, 'a.tsx': page(''), 'b.tsx': page('') };
+  const hit = ['overridden-style Button'];
+  assert.deepEqual(found(b, { 'a.tsx': page('padding: 4') }), hit);
+  assert.deepEqual(found(b, { 'a.tsx': page('background: x') }), hit);
+  // Placing it, or a look the component leaves open, is the caller's business.
+  assert.deepEqual(found(b, { 'a.tsx': page('marginTop: 8, width: 100, paddingTop: 4, borderRadius: 4') }), []);
+  assert.deepEqual(found({ ...b, 'a.tsx': page('padding: 4') }, { 'a.tsx': page('padding: 4, marginTop: 8') }), []);
+  // The style goes to an inner part, or the component is used once.
+  assert.deepEqual(found({ ...b, 'button.tsx': button.replace('[s.root, style]', 's.root') }, { 'a.tsx': page('padding: 4') }), []);
+  assert.deepEqual(found({ 'button.tsx': button, 'a.tsx': page('') }, { 'a.tsx': page('padding: 4') }), []);
+  // Styles made from a theme, in the usual ways.
+  for (const make of ['makeStyleSheet((theme) => ({ BODY }))', '(theme) => StyleSheet.create({ BODY })', '(theme) => { return { BODY }; }']) {
+    const themed = `const getStyles = ${make.replace('BODY', 'root: { padding: 16 }')};\nexport const Button = ({ style, theme }) => { const s = getStyles(theme); return <Pressable style={[s.root, style]} />; };\n`;
+    assert.deepEqual(found({ ...b, 'button.tsx': themed }, { 'a.tsx': page('padding: 4') }), hit, make);
+  }
+  const styled = "import styled from 'styled-components';\nexport const Button = styled.button`\n  padding: 8px;\n`;\n";
+  assert.deepEqual(found({ ...b, 'button.tsx': styled }, { 'a.tsx': page('paddingLeft: 4') }), hit);
+});

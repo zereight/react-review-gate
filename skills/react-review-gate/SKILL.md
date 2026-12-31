@@ -36,7 +36,7 @@ The project's own conventions win over this table.
 | `outer-margin` | callers need different spacing, or one cancels it. Fix: the parent sets `gap` or a wrapper | every caller wants the same offset, such as an optical adjustment |
 | `raw-color` | a token with that meaning exists. Name it | no token matches, or the color is not themed (a shadow, a scrim over a photo, a brand logo) |
 | `look-only-disabled` | the handler still runs in that state. This is a behavior bug: report it above style notes | the handler returns early in that state (the CLI does not read its body), the press is meant to explain why it is unavailable, or the fade means something else, such as hidden until hover |
-| `shadcn/no-restyle` | an existing variant or size gives that look, or the override undoes the design. Name the variant | the component is unstyled by design, or the class only places it |
+| `overridden-style`, `shadcn/no-restyle` | an existing variant or size gives that look, or the override undoes the design. Name the variant | the component is unstyled by design, or the class only places it |
 | `shadcn/no-raw-colors` | same as `raw-color` | same as `raw-color` |
 | any other linter rule (`react-hooks/...`) | the bug it describes can happen here. Say how | you can name why it cannot. A disable comment is not a reason |
 | `unchecked-by-linter` | never by itself | a second run finished, or you reviewed the files by hand |
